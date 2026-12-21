@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob: http://127.0.0.1:37301; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:37301;" />
+  <title>AI 流程画布 · 重构版</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./ai-panel.css" />
+</head>
+<body>
+  <main class="content standalone-shell">
+    <header class="topbar">
+      <nav id="platform-tabs" aria-label="平台与画布"></nav>
+      <div class="top-actions" aria-label="Application actions">
+        <button id="assist-toggle" class="primary-button" aria-controls="assist" aria-expanded="true">✦ 流程助手</button>
+        <button id="app-refresh-button" class="ghost-button app-refresh-button" type="button">刷新</button>
+      </div>
+    </header>
+    <section id="route-container" class="route-container" aria-live="polite"></section>
+  </main>
+  <aside id="assist" aria-label="AI 流程助手">
+    <header><b>✦　流程助手</b><button id="assist-reset">新对话</button><button id="assist-hide" aria-label="收起助手">×</button></header>
+    <div class="ai-scope"><span id="assist-context"></span><button id="assist-undo" disabled>撤销上次应用</button></div>
+    <section id="assist-chat" role="log">
+      <div id="assist-welcome">
+        <div class="ai-mark">✦</div><h2>这次要编排什么？</h2>
+        <p>描述要完成的操作，或选中一步再提问。助手会先给出变更预览。</p>
+        <button data-ask="请检查当前流程的网页点击步骤，说明哪些缺少结果验证，先不要修改。">检查点击步骤的结果验证</button>
+        <button data-ask="请把选中步骤的等待超时改成 30 秒，保留其余参数。">调整选中步骤的超时</button>
+        <button data-ask="请只读探索附加网页，列出可见的按钮和输入框，并校验它们的定位是否唯一。">分析附加网页的控件</button>
+        <button id="assist-sample">试用变更预览 · 离线示例</button>
+      </div>
+    </section>
+    <section id="assist-preview" hidden>
+      <b id="assist-count"></b><div id="assist-changes"></div>
+      <div class="ai-row"><button id="assist-dismiss">放弃</button><button id="assist-apply" class="ai-primary">应用到草稿</button></div>
+    </section>
+    <footer>
+      <details id="assist-attach"><summary>附加网页 · 仅本轮只读</summary>
+        <div class="ai-row"><input id="assist-port" type="number" min="1024" max="65535" value="19753" aria-label="本机浏览器调试端口"><button id="assist-load-pages">读取标签页</button></div>
+        <select id="assist-page" aria-label="授权助手读取指定页面"><option value="">不附加网页</option></select>
+      </details>
+      <div class="ai-compose">
+        <input type="file" id="assist-files" multiple hidden accept="image/png,image/jpeg,image/webp,image/gif">
+        <div id="assist-images" aria-label="待发送图片"></div>
+        <div id="assist-image-error" role="alert"></div>
+        <textarea id="assist-input" rows="3" maxlength="6000" placeholder="描述需求，也可粘贴或拖入图片" aria-label="给流程助手发消息"></textarea>
+        <div class="ai-row"><button id="assist-add" type="button" title="选择多张图片，也可以粘贴或拖入">＋ 图片</button><span id="assist-state" role="status">DSH · 发送时连接</span><button id="assist-submit" class="ai-primary">发送 ↑</button></div>
+      </div>
+      <small>发送后 DSH 将收到图片、草稿摘要和附加的网页控件。流程仍需手动保存、运行。</small>
+    </footer>
+  </aside>
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+  <script src="./listing-fields.js"></script>
+  <script src="./app.js"></script>
+  <script src="./ai-draft.js"></script>
+  <script src="./ai-images.js"></script>
+  <script src="./ai-panel.js"></script>
+</body>
+</html>

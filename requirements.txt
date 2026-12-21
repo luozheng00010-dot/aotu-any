@@ -1,0 +1,14 @@
+# Run from the repository root with Python 3.13 on Windows.
+-e ./engine/shared/astronverse-baseline
+-e ./engine/shared/astronverse-actionlib
+-e ./engine/components/astronverse-system
+-e ./engine/components/astronverse-window
+-e ./engine/components/astronverse-input
+-e ./engine/components/astronverse-excel
+DrissionPage==4.1.1.4
+pywin32==311
+opencv-python==4.11.0.86
+numpy==2.4.1
+pillow==12.1.0
+openpyxl==3.1.5
+pandas==2.3.3

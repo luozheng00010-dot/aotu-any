@@ -1,0 +1,15 @@
+{
+  "name": "flow-canvas",
+  "version": "0.1.0",
+  "description": "Standalone flow canvas (drag-and-drop RPA action editor) extracted from Operations Hub.",
+  "main": "main.js",
+  "private": true,
+  "author": "Operations Hub",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^37.2.6"
+  }
+}
