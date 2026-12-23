@@ -61,7 +61,7 @@ class ActionEditorService {
     return {name,file};
   }
 
-  async loadTemplate({platform, category}) {
+  async loadTemplate({platform, category, requireSaved = false}) {
     const {name,file} = this._template({platform,category});
     try {
       const flow = JSON.parse(await fs.readFile(file, 'utf8'));
@@ -69,6 +69,7 @@ class ActionEditorService {
       return {...flow,name,shops:await this._selectedShops(flow),listingSheet:flow.listingSheet || ''};
     } catch (err) {
       if (err.code !== 'ENOENT') throw err;
+      if (requireSaved) throw Error('未找到已保存的模板，已保留当前画布');
       return {platform,category,name,blocks:[],groups:[],shops:[],listingSheet:''};
     }
   }
@@ -395,12 +396,29 @@ class ActionEditorService {
     const blocks = Array.isArray(flow?.blocks) ? flow.blocks : [];
     if (!blocks.length) throw new Error('流程为空, 请先从左侧拖入动作');
     const startIndex = Number.isInteger(flow?.start) && flow.start > 0 ? flow.start : 0;
+    const context = {};
+    if (blocks.some(b => b.action === 'listing_row')) {
+      if (flow.platform !== '抖音' || typeof flow.listingSheet !== 'string' || !path.isAbsolute(flow.listingSheet) || !/\.xls[xm]$/i.test(flow.listingSheet)) {
+        throw new Error('请选择含有「抖音」子表的 .xlsx 或 .xlsm 上架表格');
+      }
+      context.listingSheet = flow.listingSheet;
+      if (startIndex) context.listingLock = flow.listingLock;
+    }
+    if (blocks.some(b => ['web_jst_shops', 'web_jst_brands'].includes(b.action))) {
+      const selected = await this._selectedShops(flow);
+      if (flow.platform !== '抖音' || !selected.length || selected.length > 20 ||
+          selected.length !== flow.shops.length ||
+          !selected.every(shop => flow.shops.some(s => s.id === shop.id && s.name === shop.name))) {
+        throw new Error('请重新核对抖音店铺清单并勾选 1 至 20 家有效店铺');
+      }
+      context.douyinShops = selected.map(s => s.name);
+    }
 
     const tempDir = path.join(this.storageDir, '.temp');
     const inputPath = path.join(tempDir, `action-editor-flow-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
     await fs.mkdir(tempDir, { recursive: true });
     const variables = flow?.variables && typeof flow.variables === 'object' ? flow.variables : {};
-    await fs.writeFile(inputPath, JSON.stringify({ name: flow?.name || '', blocks, variables }), 'utf8');
+    await fs.writeFile(inputPath, JSON.stringify({ name: flow?.name || '', blocks, variables, ...context }), 'utf8');
 
     return new Promise((resolve) => {
       const started = Date.now();

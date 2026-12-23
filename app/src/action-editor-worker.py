@@ -626,6 +626,107 @@ def _excel_handle(p):
     return EXCEL_HANDLES[handle]
 
 
+JST_ATTRIBUTE_ACTIONS = {
+    'jst_fabric': '面料材质', 'jst_style': '款式', 'jst_number': '货号',
+    'jst_lining': '里料材质成分含量', 'jst_other': '其他属性',
+}
+
+
+def listing_attributes(header, cells, code):
+    # 同名款式只读第一列，即使为空也不能用后面的「基础款」替代。
+    def get(key):
+        if key not in header:
+            return ''
+        cell = cells[header.index(key)]
+        if cell.data_type == 'e':
+            raise RuntimeError('抖音表属性有错误值：' + key)
+        return '' if cell.value is None else str(cell.value).strip()
+
+    result = {'面料材质': get('面料'), '款式': get('款式') or 'V型',
+              '货号': get('商品编号') if '商品编号' in header else code,
+              '里料材质成分含量': get('里料')}
+    if not result['货号']:
+        raise RuntimeError('当前行商品编号为空，无法填写货号')
+    # 只传类目字段，不能把素材路径、店名、商品标题等工作表数据传给页面。
+    others = ('罩杯里料 侧翼里料 罩杯里料成分含量 侧翼里料成分含量 罩杯面料成分含量 组合件数 罩杯面料 图案 '
+              '是否有钢圈 里料材质 是否有钢托 内里材质 肩带样式 体感 适用阶段 功能 插片类型 搭扣排数 '
+              '适合胸型 模杯厚度 运动支撑强度 罩杯款式 适用人群 适用季节 风格 模杯面料 流行元素 主料材质 '
+              '衣长 适用场景 服饰工艺 产地 商品条形码 闭合方式 产品名称 上市时间 厚度 是否商场同款 商品类型 '
+              '安全等级 贴片材质').split()
+    result['其他属性'] = {k: v for k in others if (v := get(k))}
+    return result
+
+
+def read_listing_row(path, trial='', *, with_attributes=False):
+    """只读选行，试运行不回退到其他编码；普通运行只取首条空状态。"""
+    from openpyxl import load_workbook
+
+    def text(value):
+        return '' if value is None else str(value).strip()
+
+    if not path or not os.path.isfile(path):
+        raise RuntimeError('未找到上架表格，请在画布重新选择')
+    trial = text(trial)
+    book = load_workbook(path, read_only=True, data_only=True, keep_links=False)
+    try:
+        if '抖音' not in book.sheetnames:
+            raise RuntimeError('上架表格缺少「抖音」子表')
+        rows = enumerate(book['抖音'].iter_rows(), 1)
+        for number, cells in rows:
+            header = [text(c.value) for c in cells]
+            if '商品状态' in header or '商品标题' in header:
+                break
+        else:
+            raise RuntimeError('抖音表未找到商品标题和商品状态表头')
+        code_header = '商品编码' if '商品编码' in header else '商品编号'
+        columns = {}
+        for key in (code_header, '商品状态', '商品标题', '导购短标题'):
+            if header.count(key) != 1:
+                raise RuntimeError('抖音表缺少或重复列：' + ('商品编码（或商品编号）' if key == code_header else key))
+            columns[key] = header.index(key)
+        match = None
+        for number, cells in rows:
+            code = text(cells[columns[code_header]].value)
+            if not code or (trial and code != trial):
+                continue
+            if not trial and text(cells[columns['商品状态']].value):
+                continue
+            if match is not None:
+                raise RuntimeError('抖音表商品编码重复，无法唯一定位：' + trial)
+            for key, idx in columns.items():
+                if cells[idx].data_type == 'e' or (key != '商品状态' and not text(cells[idx].value)):
+                    raise RuntimeError('抖音表第 %d 行「%s」为空或错误' % (number, key))
+            match = {'row': number, 'code': code, '商品标题': text(cells[columns['商品标题']].value),
+                     '导购短标题': text(cells[columns['导购短标题']].value)}
+            if with_attributes:
+                match['attributes'] = listing_attributes(header, cells, code)
+            if not trial:
+                break
+        if match is None:
+            raise RuntimeError('抖音表未找到商品编码：' + trial if trial else '抖音表没有商品状态为空的待上架商品')
+        return match
+    finally:
+        book.close()
+
+
+def prepare_listing(flow, start):
+    trial = str((flow.get('variables') or {}).get('货号') or '').strip()
+    path = flow.get('listingSheet')
+    needs_attributes = any(b.get('action') in JST_ATTRIBUTE_ACTIONS for b in flow.get('blocks', []))
+    row = read_listing_row(path, trial, with_attributes=needs_attributes)
+    lock = dict(row, path=path, trial=trial, shops=flow.get('douyinShops') or [])
+    if start and flow.get('listingLock') != lock:
+        raise RuntimeError('上架表、试运行货号、店铺或锁定商品已改变，不可续跑，请核对后重新执行')
+    VARS.update({'数据行': str(row['row']), '商品编码': row['code'], '商品编号': row['code'],
+                 '货号': row['code'], '商品标题': row['商品标题'], '导购短标题': row['导购短标题']})
+    emit({'type': 'listing_locked', 'lock': lock})
+    return row
+
+
+def run_listing_row(p):
+    return '抖音表第 %s 行 · %s' % (VARS['数据行'], VARS['商品编码'])
+
+
 def run_excel_open(p):
     import astronverse.excel as xl
     from astronverse.excel.excel import Excel
@@ -1022,6 +1123,22 @@ def _web_page(p):
     except Exception:
         WEB_HANDLES.pop(handle, None)
         raise RuntimeError("网页句柄「%s」的浏览器连接已断开" % handle)
+    # 只对本次动作定位子页面，找不到时不能退回到主页面。
+    frame_css = (p.get('frame_css') or '').strip()
+    if frame_css:
+        deadline = time.monotonic() + _web_timeout(p)
+        while time.monotonic() < deadline:
+            frames = _visible_matches(page, 'css:' + frame_css)
+            if len(frames) > 1:
+                raise RuntimeError('匹配到多个可见子页面，请缩小定位范围')
+            if frames:
+                frame = frames[0]
+                if not hasattr(frame, 'frame_ele'):
+                    raise RuntimeError('子页面定位必须指向 iframe')
+                if frame.url and frame.url != 'about:blank':
+                    return frame
+            time.sleep(0.15)
+        raise RuntimeError('未找到已加载的可见子页面：' + frame_css)
     return page
 
 
@@ -1176,10 +1293,11 @@ return 'ready';
 
 _WATCH_CLICK = """
 const el = this;
+const type = arguments[0];
 window.__aeClickObserved = false;
 const listener = event => { window.__aeClickObserved = event.composedPath().includes(el); };
-window.addEventListener('click', listener, {once:true, capture:true});
-setTimeout(() => window.removeEventListener('click', listener, true), 3000);
+window.addEventListener(type, listener, {once:true, capture:true});
+setTimeout(() => window.removeEventListener(type, listener, true), 3000);
 """
 
 
@@ -1219,7 +1337,7 @@ def _confirm_click(page, selector, mode, expected, old_url, timeout):
         time.sleep(0.12)
 
 
-def run_web_click(p):
+def run_web_click(p, *, check_before_click=None):
     page = _web_page(p)
     selector = _web_selector(p)
     timeout = _web_timeout(p)
@@ -1231,6 +1349,10 @@ def run_web_click(p):
     mode = p.get('verify_click') or 'auto'
     if mode == 'auto':
         mode = 'gone' if legacy_confirm else 'event'
+    # 部分下拉框在 mousedown 时就卸载清空按钮，收不到 click。
+    event_type = 'click'
+    if mode == 'press_gone':
+        event_type, mode = 'mousedown', 'gone'
     if mode not in ('event', 'visible', 'gone', 'url'):
         raise RuntimeError('不支持的点击验证方式')
     expected = ''
@@ -1256,8 +1378,10 @@ def run_web_click(p):
             if reason != 'ready':
                 time.sleep(0.15)
                 continue
+            if check_before_click:
+                check_before_click(page)
             old_url = page.url
-            ele.run_js(_WATCH_CLICK)
+            ele.run_js(_WATCH_CLICK, event_type)
         except Exception as exc:
             if _web_retryable(exc):
                 time.sleep(0.15)
@@ -1275,16 +1399,313 @@ def run_web_click(p):
     raise RuntimeError(_ele_label(p) + '等待 %d 秒后%s，未点击' % (timeout, reason) + _web_fail_shot(page, 'web_click'))
 
 
+_JST_SHOPS = """
+// 只处理当前弹窗的授权店铺组；不触及全选、只看未铺货或确定按钮。
+const wanted = new Set(JSON.parse(arguments[0]));
+const changed = new Set(JSON.parse(arguments[1]));
+const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === 'visible';
+const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(d =>
+  visible(d) && d.querySelector('.ant-modal-title')?.textContent.trim() === '上架到店铺');
+if (dialogs.length !== 1) return {wait:'未找到唯一的「上架到店铺」弹窗'};
+const d = dialogs[0];
+const active = [...d.querySelectorAll('[class*="-platform-choose-list-index-isActive"]')].filter(visible);
+if (active.length !== 1 || ![...active[0].querySelectorAll('div')].some(e => e.textContent.trim() === '抖音'))
+  return {wait:'未确认当前平台为抖音'};
+const groups = [...d.querySelectorAll('.ant-checkbox-group[class*="-storeList"]')].filter(visible);
+if (groups.length !== 1 || d.querySelector('.ant-spin-spinning')) return {wait:'等待授权店铺列表加载'};
+const shops = new Map();
+for (const label of groups[0].querySelectorAll('label.ant-checkbox-wrapper')) {
+  if (!visible(label)) continue;
+  const name = label.querySelector('[class*="-store-index-name"]')?.textContent.trim();
+  const box = label.querySelector('input[type="checkbox"]');
+  if (!name || !box) return {wait:'店铺名称或复选框不完整'};
+  if (shops.has(name)) return {error:'存在同名授权店铺：' + name};
+  shops.set(name, box);
+}
+const missing = [...wanted].filter(n => !shops.has(n));
+if (missing.length) return {wait:'授权列表未找到：' + missing.join('、')};
+const checked = [...shops].filter(([,box]) => box.checked).map(([n]) => n);
+const count = d.querySelector('.ant-modal-footer strong')?.textContent.trim();
+if (count !== String(checked.length)) return {wait:'弹窗已选总数与抖音可见店铺不符，请检查其他平台或筛选条件'};
+const changes = [...shops].filter(([name,box]) => wanted.has(name) !== box.checked);
+for (const [name,box] of changes) {
+  if (box.matches(':disabled') || box.closest('.ant-checkbox-wrapper-disabled,[aria-disabled="true"]'))
+    return {error:'店铺不可勾选：' + name};
+}
+if (!changes.length) return {done:true};
+if (arguments[2]) return {error:'勾选的店铺与画布不一致，未点确定'};
+// 每次仅改一项，下一次重新读取 React 渲染后的勾选状态；优先取消多选项。
+const [name,box] = changes.find(([,b]) => b.checked) || changes[0];
+if (!changed.has(name)) box.click();
+return {pending:name};
+"""
+
+
+def run_web_jst_shops(p):
+    names = p.get('_douyin_shops')
+    if (not isinstance(names, list) or not 1 <= len(names) <= 20
+            or any(not isinstance(n, str) or not n.strip() for n in names)
+            or len(set(names)) != len(names)):
+        raise RuntimeError('请在画布选择 1 至 20 家名称不重复的抖音店铺')
+    page = _web_page(p)
+    payload = json.dumps(names, ensure_ascii=False)
+    deadline = time.monotonic() + _web_timeout(p, 20)
+    changed = set()
+    stable_since = None
+    reason = '等待聚水潭店铺列表'
+    while time.monotonic() < deadline:
+        state = page.run_js(_JST_SHOPS, payload, json.dumps(sorted(changed), ensure_ascii=False))
+        if not isinstance(state, dict):
+            raise RuntimeError('读取聚水潭店铺列表失败')
+        if state.get('error'):
+            raise RuntimeError(state['error'])
+        if state.get('done'):
+            if stable_since is None:
+                stable_since = time.monotonic()
+            elif time.monotonic() - stable_since >= 0.4:
+                return '已核对 %d 家抖音店铺：%s（未点确定）' % (len(names), '、'.join(names))
+        else:
+            stable_since = None
+            reason = state.get('wait') or '店铺勾选未生效，请核对：' + state['pending']
+            if state.get('pending'):
+                changed.add(state['pending'])
+        time.sleep(0.15)
+    raise RuntimeError(reason)
+
+
+def run_web_jst_confirm(p):
+    names = p.get('_douyin_shops')
+    if not names:
+        raise RuntimeError('请先在本次运行中完成「聚水潭 · 勾选画布店铺」，不能单独续跑确定步骤')
+
+    def verify(page):
+        state = page.run_js(_JST_SHOPS, json.dumps(names, ensure_ascii=False), '[]', True)
+        if not isinstance(state, dict) or not state.get('done'):
+            raise RuntimeError('抖音平台或已选店铺与画布不一致，未点确定')
+
+    selector = ("//*[@role='dialog'][.//*[@class='ant-modal-title' and normalize-space(.)='上架到店铺']]"
+                "//*[contains(concat(' ',normalize-space(@class),' '),' ant-modal-footer ')]"
+                "//button[translate(normalize-space(.),' ','')='确定']")
+    return run_web_click(dict(p, by='xpath', selector=selector, verify_click='gone',
+                              not_found_ok=False, __elemName__='上架到店铺 · 确定'), check_before_click=verify)
+
+
+_JST_BRAND_STEP = """
+const shops = JSON.parse(arguments[0]), shop = arguments[1], phase = arguments[2];
+const visible = e => e && e.getClientRects().length && getComputedStyle(e).visibility === 'visible';
+const form = document.querySelector('#goodsReleaseDrawer.ant-drawer-open #douyin');
+const root = form?.querySelector('#douyin_brandList');
+if (!visible(root) || root.querySelector('.ant-spin-spinning')) return {wait:'等待品牌列表加载'};
+const rows = [...root.querySelectorAll('[class*="-freight-item-index-row"]')].filter(visible);
+const names = rows.map(r => r.querySelector('[class*="-freight-item-index-name"]')?.textContent.trim());
+if (names.length !== shops.length || !shops.every(s => names.includes(s)))
+  return {wait:'发布页的品牌店铺与画布不一致'};
+const row = rows[names.indexOf(shop)];
+const fields = row.querySelectorAll('input[role=combobox]');
+if (fields.length !== 1) return {wait:'无法唯一定位品牌框'};
+const input = fields[0], select = input.closest('.ant-select');
+const trigger = select?.querySelector('.ant-select-selector');
+if (!visible(trigger)) return {wait:'品牌选择框不可见'};
+const expanded = input.getAttribute('aria-expanded') === 'true';
+if (phase === 'check') {
+  const picked = select.querySelector('.ant-select-selection-item');
+  const label = picked?.querySelector('[class*="-branListSelectItem"]') || picked;
+  const title = label?.getAttribute('title')?.trim();
+  const text = label?.textContent.trim();
+  if (expanded || !picked || ![title,text,text?.replace(/已授权$/, '').trim()].includes(arguments[3]))
+    return {wait:'首个品牌未选中或回读不一致'};
+  return {ok:true};
+}
+if (input.disabled || select.classList.contains('ant-select-disabled')) return {error:'品牌框已禁用'};
+if (phase === 'open') {
+  if (!expanded) {
+    trigger.scrollIntoView({block:'nearest'});
+    for (const type of ['mousedown','mouseup','click'])
+      trigger.dispatchEvent(new MouseEvent(type,{bubbles:true,cancelable:true,button:0,view:window}));
+  }
+  return {ok:true};
+}
+const list = document.getElementById(input.getAttribute('aria-controls') || input.getAttribute('aria-owns'));
+const popup = list?.closest('.ant-select-dropdown');
+if (!expanded || !visible(popup) || popup.classList.contains('ant-select-dropdown-hidden') ||
+    popup.querySelector('.ant-spin-spinning')) return {wait:'等待当前店铺的品牌下拉框'};
+const holder = popup.querySelector('.rc-virtual-list-holder');
+if (holder && holder.scrollTop > 0) { holder.scrollTop = 0; return {wait:'等待列表返回首项'}; }
+const first = popup.querySelector('.ant-select-item-option');
+if (!visible(first)) return {wait:'没有品牌选项'};
+if (first.matches('.ant-select-item-option-disabled,[aria-disabled=true]')) return {error:'首个品牌不可选'};
+const name = (first.getAttribute('brandname') || first.querySelector('[class*="-branListSelectItem"]')?.textContent || first.textContent).trim();
+if (!name) return {wait:'首个品牌名称为空'};
+first.click();
+return {ok:true, name};
+"""
+
+
+def run_web_jst_brands(p):
+    shops = p.get('_douyin_shops')
+    if not shops or len(set(shops)) != len(shops):
+        raise RuntimeError('画布未选择店铺或店名重复')
+    page = _web_page(p)
+    payload = json.dumps(shops, ensure_ascii=False)
+    selected = {}
+
+    def step(shop, phase, expected=''):
+        deadline = time.monotonic() + _web_timeout(p, 20)
+        while True:
+            result = page.run_js(_JST_BRAND_STEP, payload, shop, phase, expected)
+            if result.get('ok'):
+                return result.get('name')
+            if result.get('error') or time.monotonic() >= deadline:
+                raise RuntimeError('「%s」%s' % (shop, result.get('error') or result['wait']))
+            time.sleep(0.15)
+
+    for shop in shops:
+        step(shop, 'open')
+        selected[shop] = step(shop, 'choose')
+        step(shop, 'check', selected[shop])
+    for shop, brand in selected.items():
+        step(shop, 'check', brand)
+    return '已核对 %d 家店铺品牌：' % len(shops) + '；'.join('%s：%s' % item for item in selected.items())
+
+
+def run_jst_attribute(p):
+    name, values = p['_attribute'], p['_attributes']
+    value = values[name]
+    if not value:
+        return name + '：表格为空，未修改'
+    fields = value if name == '其他属性' else {name: value}
+    page = _web_page(p)
+    timeout = _web_timeout(p, 10)
+    with open(os.path.join(os.path.dirname(__file__), 'jst-category.js'), encoding='utf-8') as source:
+        script = source.read()
+    done, errors, created, skipped = [], [], [], []
+    for field, text in fields.items():
+        result = page.run_js(script, field, text, timeout, name == '其他属性', timeout=timeout + 5)
+        if not isinstance(result, dict):
+            raise RuntimeError('无法核对属性：' + field)
+        if result.get('created'):
+            created.append(field + '：' + result['created'])
+        if result.get('skipped'):
+            skipped.append(field + '：' + result['skipped'])
+        if result.get('error'):
+            errors.append(field + '：' + result['error'])
+        elif not result.get('skipped'):
+            done.append(field)
+    notes = []
+    if created:
+        notes.append('已新建 ' + '；'.join(created))
+    if skipped:
+        notes.append('已跳过：' + '；'.join(skipped))
+    for note in notes:
+        emit({'type':'log', 'kind':'info', 'text':note})
+    if errors:
+        raise RuntimeError('未完成 ' + '；'.join(errors) + '。已核对 %d 项' % len(done))
+    return '；'.join(notes + ['已核对 %d 项：%s' % (len(done), '、'.join(done))])
+
+
 def run_web_hover(p):
     page = _web_page(p)
     return _web_ele_retry(page, p, _op_hover, "web_hover", _JS_HOVER)
+
+
+_TEXT_READY = """
+const el = this;
+const ready = () => el.isConnected && el.getClientRects().length &&
+    el.matches('input[type=text],input:not([type]),input[type=search],textarea') &&
+    !el.closest(':disabled,[readonly],[aria-disabled=true],[aria-readonly=true],[aria-busy=true],[inert],.ant-spin-blur') &&
+    getComputedStyle(el).visibility === 'visible';
+"""
+
+_SET_TEXT_PHASE = _TEXT_READY + """
+const value = arguments[0], expected = arguments[1];
+if (!ready() || el.value !== expected) return false;
+el.focus();
+if (!ready() || el.value !== expected) return false;
+if (el.value === value) return true;
+// 使用原生 setter，让受控表单分别收到删除和填入事件。
+const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+el.dispatchEvent(new InputEvent('input', {bubbles:true, inputType:value ? 'insertText' : 'deleteContentBackward', data:value || null}));
+el.dispatchEvent(new Event('change', {bubbles:true}));
+return true;
+"""
+
+
+def _stable_text_box(page, selector, deadline, settle, error, expected=None):
+    # 抽屉初次显示时可能还是占位框；换节点、加载中或值变化都重新计时。
+    previous = None
+    reason = '未稳定'
+    while time.monotonic() < deadline:
+        current = None
+        try:
+            matches = _visible_matches(page, selector)
+            if len(matches) != 1:
+                reason = '输入框未出现' if not matches else '可见输入框不唯一'
+            else:
+                el = matches[0]
+                value = el.run_js(_TEXT_READY + 'return ready() ? el.value : null;')
+                if not isinstance(value, str):
+                    reason = '输入框仍在加载或不可编辑'
+                elif expected is not None and value != expected:
+                    reason = '页面回读内容不一致'
+                else:
+                    current = (el, value)
+                    reason = '输入框或内容尚未稳定'
+        except Exception as exc:
+            if not _web_retryable(exc):
+                raise
+            reason = '页面正在重绘'
+        now = time.monotonic()
+        if current != previous:
+            previous, since = current, now
+        elif current and now - since >= settle and now < deadline:
+            return current
+        time.sleep(min(0.1, max(0, deadline - now)))
+    raise RuntimeError(error + '（等待超时：' + reason + '）')
+
+
+def _clear_then_fill(page, selector, p, text):
+    label = _ele_label(p)
+    if not text.strip():
+        raise RuntimeError(label + '新内容为空，未删除原内容')
+    timeout = _web_timeout(p)
+    deadline = time.monotonic() + timeout
+    settle = min(1.2, timeout * 0.15)
+    el, original = _stable_text_box(page, selector, deadline, settle, label + '未能开始填写')
+    for attempt in range(2):
+        if not el.run_js(_SET_TEXT_PHASE, '', original):
+            raise RuntimeError(label + '清空前输入框状态已变化，未填写')
+        # 不能跳过空值检查，尤其不能把页面回填的旧标题和新标题拼接起来。
+        error = label + '未确认输入框已清空，已停止填写'
+        el, _ = _stable_text_box(page, selector, deadline, 0.25, error, expected='')
+        if not el.run_js(_SET_TEXT_PHASE, text, ''):
+            raise RuntimeError(error)
+        if not _truthy(p.get('verify_value')):
+            break
+        el, actual = _stable_text_box(page, selector, deadline, settle, label + '填写后无法核对')
+        if actual == text:
+            break
+        # 页面延迟回填原值或重置为空时只补填一次，绝不覆盖意外出现的第三种内容。
+        if attempt or actual not in ('', original):
+            raise RuntimeError(label + '填写后内容不一致，已停止')
+        original = actual
+        emit({'type': 'log', 'kind': 'info', 'text': label + '填写后页面恢复了原值或空值，重新填写一次'})
+    return '已清空原内容并填写新内容'
 
 
 def run_web_input(p):
     page = _web_page(p)
     text = p.get("text") or ""
     selector = _web_selector(p)
-    return _web_ele_retry(page, p, lambda ele: _op_input(ele, text, page, selector), "web_input", _JS_INPUT, text)
+    if _truthy(p.get('clear_first')):
+        return _clear_then_fill(page, selector, p, text)
+    result = _web_ele_retry(page, p, lambda ele: _op_input(ele, text, page, selector), "web_input", _JS_INPUT, text)
+    if _truthy(p.get('verify_value')):
+        time.sleep(0.2)
+        matches = _visible_matches(page, selector)
+        if len(matches) != 1 or matches[0].run_js('return this.value') != text:
+            raise RuntimeError(_ele_label(p) + '填写后内容不一致或输入框不唯一，已停止')
+    return result
 
 
 def run_web_text(p):
@@ -1828,6 +2249,10 @@ RUNNERS = {
     "web_attach": run_web_attach,
     "web_select_page": run_web_select_page,
     "web_click": run_web_click,
+    "web_jst_shops": run_web_jst_shops,
+    "web_jst_confirm": run_web_jst_confirm,
+    "web_jst_brands": run_web_jst_brands,
+    **dict.fromkeys(JST_ATTRIBUTE_ACTIONS, run_jst_attribute),
     "web_hover": run_web_hover,
     "web_input": run_web_input,
     "web_upload": run_web_upload,
@@ -1837,6 +2262,7 @@ RUNNERS = {
     "web_blur_click": run_web_blur_click,
     "web_js": run_web_js,
     "web_close": run_web_close,
+    "listing_row": run_listing_row,
     "excel_open": run_excel_open,
     "excel_read": run_excel_read,
     "excel_write": run_excel_write,
@@ -1956,6 +2382,12 @@ def main():
 
     try:
         match, else_map = build_matches(blocks)
+        # 先锁定再打开网页，表格无有效记录时不能触发快速铺货。
+        listing = None
+        if any(b['action'] == 'listing_row' for b in blocks):
+            listing = prepare_listing(flow, start_index)
+        elif any(b['action'] in JST_ATTRIBUTE_ACTIONS for b in blocks):
+            raise RuntimeError('类目属性需要「抖音 · 锁定上架行」动作')
     except Exception as error:
         emit({"type": "error", "message": str(error)})
         append_history(history_path, {
@@ -1968,12 +2400,23 @@ def main():
     last = None
     started = time.time()
     failure_index = None
+    verified_shop_scope = None
 
     def run_plain(index, block, loop_stack):
-        nonlocal last, failure_index
+        nonlocal last, failure_index, verified_shop_scope
         action = block["action"]
         loop_i = loop_stack[-1] if loop_stack else None
         params = {name: substitute(value, last, loop_i) for name, value in (block.get("params") or {}).items()}
+        if action in ('web_jst_shops', 'web_jst_brands'):
+            params['_douyin_shops'] = flow.get('douyinShops')
+        if action in JST_ATTRIBUTE_ACTIONS:
+            params['_attributes'] = listing['attributes']
+            params['_attribute'] = JST_ATTRIBUTE_ACTIONS[action]
+        scope = (params.get('handle') or 'default', params.get('frame_css') or '')
+        if action == 'web_jst_confirm':
+            params['_douyin_shops'] = flow.get('douyinShops') if verified_shop_scope == (index, scope) else None
+            params['__retries__'] = 0
+        verified_shop_scope = None
         # 「取字段值」「拆分文本」的来源留空时默认接上一次输出, 与界面提示「默认 {{last}}」一致
         if action in ("data_get_field", "text_split") and not str(params.get("source") or "").strip():
             params["source"] = substitute("{{last}}", last, loop_i)
@@ -2005,6 +2448,8 @@ def main():
                         continue
                     raise
             last = output
+            if action == 'web_jst_shops':
+                verified_shop_scope = (index + 1, scope)
             if action == "set_variable":
                 VARS[(params.get("name") or "").strip()] = output
             output_text = "" if output is None else str(output)
@@ -2110,6 +2555,12 @@ def main():
                     continue
                 try:
                     pre_params = {name: substitute(value, None, None) for name, value in (pre.get("params") or {}).items()}
+                    if pre['action'] == 'web_open' and any(b['action'] == 'listing_row' for b in blocks[:start_index + 1]):
+                        # 已进入发布页，续跑不能导航回首页使表单丢失。
+                        run_web_attach({'handle': pre_params.get('handle')})
+                        run_web_select_page({'handle': pre_params.get('handle'), 'match_by': 'url',
+                                             'keyword': pre_params['url']}, unique=True)
+                        continue
                     RUNNERS[pre["action"]](pre_params)
                     emit({"type": "log", "kind": "ok",
                           "text": "续跑准备: 已重放「%s」, 重建网页句柄" % (pre.get("label") or pre["action"])})

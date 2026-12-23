@@ -809,7 +809,7 @@ const AE_LIBRARY = [
     { name: 'selector', label: '元素选择器', type: 'text', placeholder: '如 #submit 或 //button[1]' },
     { name: 'timeout', label: '等待超时(秒)', type: 'text', placeholder: '如 10', default: '10' },
     { name: 'verify_click', label: '点击后验证', type: 'select', default: 'auto', options: [
-      ['auto', '自动'], ['event', '仅检查点击事件'], ['gone', '目标元素消失'], ['visible', '结果元素出现'], ['url', '网址变化']
+      ['auto', '自动'], ['event', '仅检查点击事件'], ['gone', '目标元素消失'], ['press_gone', '按下即消失（清空按钮）'], ['visible', '结果元素出现'], ['url', '网址变化']
     ] },
     { name: 'verify_css', label: '结果元素 CSS（选择「结果元素出现」时填写）', type: 'text', placeholder: '例如 .dialog-title' },
     { name: 'not_found_ok', label: '未找到时跳过（循环删除，多个匹配点第一个）', type: 'checkbox' }
@@ -829,6 +829,8 @@ const AE_LIBRARY = [
     ] },
     { name: 'selector', label: '输入框选择器', type: 'text', placeholder: '如 #kw' },
     { name: 'text', label: '填写内容', type: 'textarea' },
+    { name: 'clear_first', label: '先清空并确认空白再填写', type: 'checkbox' },
+    { name: 'verify_value', label: '填写后核对完整内容', type: 'checkbox' },
     { name: 'timeout', label: '等待超时(秒)', type: 'text', placeholder: '如 10', default: '10' }
   ] },
   { id: 'web_blur_click', label: '点击空白处(web)', cat: '网页', icon: '🖱️', desc: '点击页面空白位置, 解除输入框焦点(填完标题等失焦后按钮才激活); 选择器留空自动找空白, 也可捕捉指定空白元素', params: [
@@ -874,6 +876,33 @@ const AE_LIBRARY = [
     { name: 'selector', label: '元素选择器', type: 'text', placeholder: '如 .empty-tip' },
     { name: 'timeout', label: '查找超时(秒)', type: 'text', placeholder: '如 3', default: '3' },
     { name: 'stable', label: '确认稳定(0.4秒后复核, 防误判)', type: 'checkbox' }
+  ] },
+  { id: 'listing_row', label: '抖音 · 锁定上架行', cat: 'Excel', icon: '📋', desc: '执行前只读检查上架表格的「抖音」子表。试运行按商品编码或商品编号精确匹配，留空取第一条商品状态为空的记录。一次运行只处理一行。', params: [] },
+  ...[
+    ['jst_fabric','面料材质 · 智能填写','读取锁定行的「面料」，只确认设置面料材质的小窗口。'],
+    ['jst_style','选择款式','读取第一列「款式」，空白时选 V型。'],
+    ['jst_number','商品编号填入货号','用锁定行的商品编号替换类目属性中的货号。'],
+    ['jst_lining','填写里料材质成分含量','读取「里料」，空白时保持原值。'],
+    ['jst_other','填写其他同名属性','只填写其他属性中有对应表格值的项目，不改前面单独填写的字段，不发布。']
+  ].map(([id,label,desc])=>({id,label,desc,cat:'网页',icon:'🧵',params:[
+    { name:'handle', label:'句柄名', type:'text', default:'default' },
+    { name:'frame_css', label:'商品管理子页面 CSS', type:'text', default:'iframe#iframe-985' },
+    { name:'timeout', label:'每项等待超时(秒)', type:'text', default:'10' }
+  ]})),
+  { id: 'web_jst_brands', label: '聚水潭 · 逐店选首个品牌', cat: '网页', icon: '🏷️', desc: '按店铺逐一打开抖音发布页品牌下拉框，选择各自第一项并核对，不发布。', params: [
+    { name: 'handle', label: '句柄名', type: 'text', default: 'default' },
+    { name: 'frame_css', label: '商品管理子页面 CSS', type: 'text', default: 'iframe#iframe-985' },
+    { name: 'timeout', label: '每家等待超时(秒)', type: 'text', default: '20' }
+  ] },
+  { id: 'web_jst_confirm', label: '聚水潭 · 确定店铺', cat: '网页', icon: '✅', desc: '紧接勾选画布店铺，复核抖音店铺后点击「上架到店铺」的确定，可能发起铺货，不自动重试。', params: [
+    { name: 'handle', label: '句柄名', type: 'text', default: 'default' },
+    { name: 'frame_css', label: '商品管理子页面 CSS', type: 'text', default: 'iframe#iframe-985' },
+    { name: 'timeout', label: '等待超时(秒)', type: 'text', default: '20' }
+  ] },
+  { id: 'web_jst_shops', label: '聚水潭 · 勾选画布店铺', cat: '网页', icon: '🏪', desc: '在「上架到店铺」的抖音列表中按全名同步本次勾选的店铺，核对数量后停止，不点确定。', params: [
+    { name: 'handle', label: '句柄名', type: 'text', default: 'default' },
+    { name: 'frame_css', label: '商品管理子页面 CSS', type: 'text', default: 'iframe#iframe-985' },
+    { name: 'timeout', label: '等待超时(秒)', type: 'text', default: '20' }
   ] },
   { id: 'web_js', label: '执行JavaScript(web)', cat: '网页', icon: '📜', desc: '在页面上下文执行 JS, 用 return 返回值进 {{last}}', params: [
     { name: 'handle', label: '句柄名', type: 'text', placeholder: '如 default', default: 'default' },
@@ -1017,6 +1046,11 @@ const AE_LIBRARY = [
   { id: 'if_end', label: '条件结束', cat: '流程控制', icon: '✅', desc: '条件区间终点', marker: 'close', params: [] }
 ];
 
+for (const meta of AE_LIBRARY) {
+  if (['web_click', 'web_hover', 'web_input', 'web_wait_ele', 'web_exists', 'web_text'].includes(meta.id)) {
+    meta.params.push({ name: 'frame_css', label: '子页面 CSS（可选）', type: 'text', placeholder: '留空使用主页面，如 iframe#detail' });
+  }
+}
 const AE_OPEN_MARKERS = new Set(['loop_start', 'if_start']);
 const AE_CLOSE_MARKERS = new Set(['loop_end', 'if_end']);
 const AE_WEB_ELE_ACTIONS = new Set(['web_click', 'web_hover', 'web_input', 'web_blur_click', 'web_upload', 'web_text', 'web_wait_ele', 'web_exists', 'sku_color_img']);
@@ -1075,7 +1109,7 @@ async function switchWorkspace(platform,category = lastCategory.get(platform) ||
   const key = platform ? `${platform}:${category}` : '';
   const current = e.workspace ? `${e.workspace}:${e.category}` : '';
   if (key === current) return true;
-  const fields = ['blocks','groups','checkedIds','flowName','savedName','platform','category','shops','listingSheet','paramSnapshot','selectedUid','logs','rerunFrom','aeShowCode'];
+  const fields = ['blocks','groups','checkedIds','flowName','savedName','savedDraft','platform','category','shops','listingSheet','listingLock','paramSnapshot','selectedUid','logs','rerunFrom','aeShowCode'];
   workspaceBusy = true;
   container.inert = true;
   try {
@@ -1494,7 +1528,7 @@ function actionEditorTemplate() {
           <button type="button" class="secondary-button" data-ae-group-new ${editor.running ? 'disabled' : ''}>+ 新建合集</button>
         </div>
         <div class="ae-toolbar-right">
-          <input type="text" id="ae-test-artno" class="ae-test-artno" placeholder="试运行货号, 模拟任务中心" title="填商品数据表里真实存在的货号(如 24GJKW843-1A), 执行流程时引擎会当作任务中心传入的货号; 留空则不传" value="${escapeHtml(window.localStorage.getItem('aeTestArtno') || '')}" ${editor.running ? 'disabled' : ''} />
+          <input type="text" id="ae-test-artno" class="ae-test-artno" placeholder="试运行货号, 模拟任务中心" title="${editor.blocks.some(b => b.action === 'listing_row') ? '输入商品编码或商品编号精确试运行；留空取抖音表中首条商品状态为空的商品' : '填商品数据表里真实存在的货号，留空则不传'}" value="${escapeHtml(window.localStorage.getItem('aeTestArtno') || '')}" ${editor.running ? 'disabled' : ''} />
           ${editor.rerunFrom != null && !editor.running ? `<button type="button" class="secondary-button" data-ae-rerun title="跳过前 ${editor.rerunFrom} 步, 从上次失败的第 ${editor.rerunFrom + 1} 步开始执行">从失败处重跑</button>` : ''}
           <button type="button" class="secondary-button" data-ae-clear ${editor.running ? 'disabled' : ''}>清空画布</button>
           <button type="button" class="secondary-button" data-ae-run ${editor.running ? 'disabled' : ''}>${editor.running ? '执行中…' : '执行流程'}</button>
@@ -1534,6 +1568,12 @@ function aeRefreshRoute() {
   render();
 }
 
+// 「保存参数」只更新单个动作的界面基线，不代表整个流程已经写盘。
+function flowSnapshot(editor, name = editor.flowName) {
+  return JSON.stringify([name, editor.platform, editor.category, editor.shops, editor.listingSheet,
+    editor.groups, editor.blocks.map(b => [b.action, b.params, b.groupId || null])]);
+}
+
 function populateFlow(editor, flow, name) {
     editor.checkedIds = [];
     editor.blocks = (flow.blocks || []).map((block) => {
@@ -1565,6 +1605,8 @@ function populateFlow(editor, flow, name) {
     editor.platform = typeof flow.platform === 'string' ? flow.platform : '';
     editor.shops = flow.shops || [];
     editor.listingSheet = editor.workspace ? flow.listingSheet || '' : '';
+    editor.savedDraft = flowSnapshot(editor);
+    editor.listingLock = null;
     editor.selectedUid = null;
     editor.logs = [];
     editor.rerunFrom = null;
@@ -2620,6 +2662,7 @@ function bindActionEditorEvents() {
     editor.shops = [];
     editor.flowName = name.trim().slice(0, 20);
     editor.savedName = '';
+    editor.savedDraft = null;
     editor.paramSnapshot = {};
     editor.rerunFrom = null;
     editor.logs = [];
@@ -2629,6 +2672,9 @@ function bindActionEditorEvents() {
   // 保存前体检: 扫所有 {{var:名}} 引用, 找出流程里没有定义的变量名(定义处: 设置变量/循环遍历变量/任务变量)
   const aeCollectUndefinedVarRefs = () => {
     const defined = new Set(['货号', '数据行']);
+    if (editor.blocks.some(b=>b.action==='listing_row')) {
+      for (const key of ['商品编码','商品编号','商品标题','导购短标题']) defined.add(key);
+    }
     editor.blocks.forEach((b) => {
       if (b.action === 'set_variable') {
         const n = String(b.params.name || '').trim();
@@ -2703,6 +2749,7 @@ function bindActionEditorEvents() {
     if (undefinedRefs.length && !(await aeConfirmUndefinedRefs(undefinedRefs))) return;
     try {
       workspaceBusy = true;
+      const snapshot = flowSnapshot(editor, name);
       const flow = {
         blocks: editor.blocks.map(({action,label,params,groupId}) => ({action,label,params,groupId:groupId || null})),
         groups: editor.groups || [], category: editor.category, platform: editor.platform
@@ -2715,6 +2762,7 @@ function bindActionEditorEvents() {
         editor.flowName = editor.savedName = name;
         editor.flows = await api.actionEditor.listFlows();
       }
+      editor.savedDraft = snapshot;
       toast(`流程「${name}」已保存`, 'success');
       aeRefreshRoute();
     } catch (error) { toast('保存失败: ' + error.message, 'error'); } finally { workspaceBusy = false; }
@@ -2803,6 +2851,7 @@ function bindActionEditorEvents() {
       editor.category = typeof imported.flow.category === 'string' ? imported.flow.category : '';
       editor.platform = typeof imported.flow.platform === 'string' ? imported.flow.platform : '';
       editor.shops = imported.flow.shops || [];
+      editor.savedDraft = flowSnapshot(editor);
       editor.selectedUid = null;
       // 导入即基线: 参数视为已保存状态
       editor.paramSnapshot = {};
@@ -3008,7 +3057,10 @@ function handleAeEvent(data) {
       })
       .catch(() => {});
   };
-  if (data.type === 'block_start') {
+  if (data.type === 'listing_locked') {
+    editor.listingLock = data.lock;
+    appendAeLog(`已锁定抖音表第 ${data.lock.row} 行：${data.lock.code}`, 'ok');
+  } else if (data.type === 'block_start') {
     const block = editor.blocks[data.index];
     if (block) block.status = 'running';
     appendAeLog(`▶ ${data.index + 1}. ${data.label || data.action}`, 'info');
@@ -3141,11 +3193,20 @@ async function runAeFlow(fromFailure = false) {
   if (!api.actionEditor) return toast('当前运行环境不支持动作编辑', 'error');
   const problem = aeValidateFlow(editor.blocks);
   if (problem) return toast(problem, 'error');
+  const testArtno = (document.getElementById('ae-test-artno')?.value || '').trim();
+  const needsSheet = editor.blocks.some(b => b.action === 'listing_row');
+  if (needsSheet && (!editor.listingSheet || editor.workspace !== '抖音')) {
+    return toast('请先在抖音模板中选择上架表格', 'error');
+  }
+  const needsShops = editor.blocks.some(b => ['web_jst_shops', 'web_jst_brands'].includes(b.action));
+  if (needsShops && (editor.workspace !== '抖音' || !editor.shops.length || editor.shops.length > 20)) {
+    return toast('请在抖音模板的「要上架的店铺」中勾选 1 至 20 家店铺', 'error');
+  }
   editor.logs = [];
   const logNode = document.getElementById('ae-log-lines');
   if (logNode) logNode.innerHTML = '';
   const startIndex = fromFailure ? (editor.rerunFrom || 0) : 0;
-  if (!fromFailure) editor.rerunFrom = null;
+  if (!fromFailure) { editor.rerunFrom = null; editor.listingLock = null; }
   editor.blocks.forEach((block, index) => {
     block.status = index < startIndex ? 'skipped' : 'idle';
     block.output = '';
@@ -3156,11 +3217,12 @@ async function runAeFlow(fromFailure = false) {
   try {
     const flowName = (document.getElementById('ae-flow-name')?.value || '').trim();
     if (flowName) editor.flowName = flowName;
-    const testArtno = (document.getElementById('ae-test-artno')?.value || '').trim();
-    if (testArtno) { try { window.localStorage.setItem('aeTestArtno', testArtno); } catch { /* 忽略持久化失败 */ } }
+    try { window.localStorage.setItem('aeTestArtno', testArtno); } catch { /* 忽略持久化失败 */ }
     const flow = {
       name: flowName,
       start: startIndex,
+      ...(needsShops ? { platform: editor.workspace, shops: editor.shops } : {}),
+      ...(needsSheet ? { listingSheet: editor.listingSheet, listingLock: editor.listingLock, platform: editor.workspace } : {}),
       blocks: editor.blocks.map(({ action, label, params }) => ({ action, label, params })),
       variables: testArtno ? { '货号': testArtno, '数据行': '试运行' } : {},
     };
@@ -3213,13 +3275,55 @@ function aeValidateFlow(blocks) {
 }
 
 // ===================== 独立版启动 =====================
-document.querySelector('#app-refresh-button')?.addEventListener('click', () => {
+document.querySelector('#app-refresh-button')?.addEventListener('click', async event => {
   const editor = ensureAeState();
-  editor.flowsLoaded = false;
-  editor.historyLoaded = false;
-
-  render();
-  toast('已刷新');
+  if (workspaceBusy || editor.running || editor.mouse.tracking || editor.webCapture.active || editor.captureConfirm) {
+    return toast('请先结束当前操作再刷新流程', 'error');
+  }
+  const button = event.currentTarget;
+  const {workspace, category, savedName} = editor;
+  const before = flowSnapshot(editor);
+  workspaceBusy = true;
+  button.disabled = container.inert = true;
+  try {
+    let message = '已刷新列表和历史记录，未保存的画布已保留';
+    if (workspace || savedName) {
+      const flow = workspace
+        ? await api.actionEditor.loadTemplate({platform:workspace, category, requireSaved:true})
+        : await api.actionEditor.loadFlow(savedName);
+      if (!Array.isArray(flow?.blocks) || flow.blocks.some(b => !aeMeta(b?.action)) ||
+          (flow.groups != null && (!Array.isArray(flow.groups) || flow.groups.some(g => !g?.id))) ||
+          (workspace && typeof flow.listingSheet !== 'string')) {
+        throw Error('流程格式异常或含未识别的动作，已保留当前画布');
+      }
+      // 先在临时对象中完整解析；读取失败、取消或并发编辑都不覆盖现有草稿。
+      const next = {workspace, aeShowCode:{}};
+      populateFlow(next, flow, workspace ? flow.name : savedName);
+      if (before !== next.savedDraft && before !== editor.savedDraft &&
+          !(await aeConfirm(`「${savedName}」有未保存的修改。确定放弃这些修改，重新加载已保存的流程、店铺和表格设置吗？`))) return;
+      if (editor.running || before !== flowSnapshot(editor)) throw Error('画布已发生变化，请重新刷新');
+      if (before !== next.savedDraft) {
+        const index = editor.blocks.findIndex(b => b.uid === editor.selectedUid);
+        if (index >= 0 && next.blocks[index]?.action === editor.blocks[index].action) {
+          next.selectedUid = next.blocks[index].uid;
+        }
+        Object.assign(editor, next);
+        workspaceDrafts.delete(workspace ? `${workspace}:${category}` : '');
+      } else {
+        editor.savedDraft = next.savedDraft;
+      }
+      message = `已刷新「${editor.flowName}」，共 ${editor.blocks.length} 步`;
+    }
+    editor.flowsLoaded = false;
+    editor.historyLoaded = false;
+    render();
+    toast(message);
+  } catch (error) {
+    toast('刷新失败：' + error.message, 'error');
+  } finally {
+    workspaceBusy = false;
+    button.disabled = container.inert = false;
+  }
 });
 
 render();
