@@ -12,6 +12,8 @@ const key = {platform:'抖音', category:'文胸'};
 const waitBlock = seconds => ({action:'wait', params:{seconds:String(seconds)}});
 app.whenReady().then(async () => {
   const handlers = {
+    'list-shops':()=>store.listShops(), 'load-preferences':()=>store.loadPreferences(),
+    'save-preferences':input=>store.savePreferences(input),
     'list-flows':()=>store.listFlows(), 'load-flow':n=>store.loadFlow(n),
     'load-template':s=>store.loadTemplate(s), 'save-template':s=>store.saveTemplate(s),
     'get-history':()=>[], status:()=>({pythonAvailable:true,workerAvailable:true})
@@ -68,6 +70,28 @@ app.whenReady().then(async () => {
   await store.saveFlow('抖音文胸上架',{blocks:[waitBlock(9)]});await refresh();
   assert.deepEqual(await values(),['9']);
   await tab('抖音');assert.deepEqual(await values(),['6']);
+  const second=await store.createShop({platform:'天猫',name:'店一'});
+  const settings=async()=>{await click('#open-preferences');await wait('document.querySelector("#canvas-settings").open')};
+  const savePrefs=async()=>{await click('[data-save-settings]');await wait('!document.querySelector("#canvas-settings").open')};
+  const enter=value=>js(`(()=>{const i=document.querySelector('.pref-tags input');i.value=${JSON.stringify(value)};i.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))})()`);
+  await settings();
+  await js(`document.querySelectorAll('[data-shop-id]').forEach((e,i)=>e.value=['001','002'][i])`);
+  await click('[aria-controls="size-mapping"]');
+  await js(`document.querySelector('[aria-label="表格尺码"]').value='75'`);
+  for(const v of ['75C','75D','75E']) await enter(v);
+  assert.equal(await js(`document.querySelector('.pref-tags input').hidden`),true);
+  await click('.pref-tags button');await enter('75B');
+  await savePrefs();
+  const expected={templates:[{shopId:shop.id,value:'001'},{shopId:second.id,value:'002'}],sizes:[{source:'75',targets:['75D','75E','75B']}]};
+  assert.deepEqual(await store.loadPreferences(),expected);
+  await assert.rejects(store.savePreferences({templates:[],sizes:[{source:'75',targets:['A','B','C','D']}]}),/3 个/);
+  await settings();
+  assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-shop-id]'),e=>e.value)`),['001','002']);
+  await click('[aria-controls="size-mapping"]');
+  assert.equal(await js(`document.querySelectorAll('.pref-tags button').length`),3);
+  await click('[data-add-size]');await click('.pref-remove');await click('footer [data-dismiss]');
+  assert.deepEqual(await store.loadPreferences(),expected);
+  console.log('PASS settings: shop separation, tag limit, removal, persistence and cancel');
   console.log('PASS refresh: external changes, unsaved edits, save, reload, running, invalid data, named flows, cached drafts');
   app.quit();
 }).catch(err=>{console.error(err);app.exit(1)});

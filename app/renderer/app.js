@@ -889,6 +889,34 @@ const AE_LIBRARY = [
     { name:'frame_css', label:'商品管理子页面 CSS', type:'text', default:'iframe#iframe-985' },
     { name:'timeout', label:'每项等待超时(秒)', type:'text', default:'10' }
   ]})),
+  ...[
+    ['jst_sku_clear','清除颜色分类旧图','仅删除当前商品颜色规格中的旧图。'],
+    ['jst_sku_rows','记录商家编码和价格','按商品编码锁定商家编码子表明细，保留原始顺序。'],
+    ['jst_sku_colors','填写颜色分类','依次填入去重颜色，缺少输入框时添加规格值。'],
+    ['jst_sku_sizes','填写尺码大小','依次填入去重尺码，缺少输入框时添加规格值。'],
+    ['jst_sku_pictures','按颜色上传 SKU 图','从 SKU图片路径 按文件名与颜色精确匹配。'],
+    ['jst_sku_details','填写规格明细','按颜色和尺码精确匹配单价与商家编码，库存统一填 0，逐行回读。'],
+    ['jst_freight','逐店选择运费模板','按店铺匹配设置中的默认模版，核对完整名称。'],
+    ['jst_draft','上架设置选放入草稿箱','只切换上架选项，不提交。'],
+    ['jst_chart','切换商品尺码表','选择商品尺码表，核对尺码行。'],
+    ['jst_cups','按尺码映射勾选罩杯','按商品编号和尺码查询尺码罩杯对照表，缺少的罩杯先添加再勾选。'],
+    ['jst_publish_draft','点击发布至草稿箱','仅在放入草稿箱已选中时点击发布，遇到零库存提示点击继续。']
+  ].map(([id,label,desc])=>({id,label,desc,cat:'网页',icon:'规',params:[
+    { name:'handle', label:'句柄名', type:'text', default:'default' },
+    { name:'frame_css', label:'商品管理子页面 CSS', type:'text', default:'iframe#iframe-985' },
+    { name:'timeout', label:'每项等待超时(秒)', type:'text', default:['jst_sku_details','jst_cups','jst_freight'].includes(id)?'120':'30' }
+  ]})),
+  ...[
+    ['jst_wash','上传水洗标/吊牌图','水洗标'],
+    ['jst_main','清旧图并上传主图','主图路径'],
+    ['jst_portrait','上传 3:4 主图','主图3:4'],
+    ['jst_white','上传白底图','白底图'],
+    ['jst_detail','清旧图并上传商品详情','商品详情']
+  ].map(([id,label,column])=>({id,label,cat:'网页',icon:'图',desc:`读取锁定行的「${column}」，按文件名自然顺序上传本地图片并核对数量。`,params:[
+    { name:'handle', label:'句柄名', type:'text', default:'default' },
+    { name:'frame_css', label:'商品管理子页面 CSS', type:'text', default:'iframe#iframe-985' },
+    { name:'timeout', label:'上传等待超时(秒)', type:'text', default:id==='jst_detail'?'300':'120' }
+  ]})),
   { id: 'web_jst_brands', label: '聚水潭 · 逐店选首个品牌', cat: '网页', icon: '🏷️', desc: '按店铺逐一打开抖音发布页品牌下拉框，选择各自第一项并核对，不发布。', params: [
     { name: 'handle', label: '句柄名', type: 'text', default: 'default' },
     { name: 'frame_css', label: '商品管理子页面 CSS', type: 'text', default: 'iframe#iframe-985' },
@@ -1528,7 +1556,7 @@ function actionEditorTemplate() {
           <button type="button" class="secondary-button" data-ae-group-new ${editor.running ? 'disabled' : ''}>+ 新建合集</button>
         </div>
         <div class="ae-toolbar-right">
-          <input type="text" id="ae-test-artno" class="ae-test-artno" placeholder="试运行货号, 模拟任务中心" title="${editor.blocks.some(b => b.action === 'listing_row') ? '输入商品编码或商品编号精确试运行；留空取抖音表中首条商品状态为空的商品' : '填商品数据表里真实存在的货号，留空则不传'}" value="${escapeHtml(window.localStorage.getItem('aeTestArtno') || '')}" ${editor.running ? 'disabled' : ''} />
+          <input type="text" id="ae-test-artno" class="ae-test-artno" placeholder="${editor.blocks.some(b=>b.params?.listing_batch_start) ? '试运行货号，留空批量' : '试运行货号, 模拟任务中心'}" title="${editor.blocks.some(b=>b.params?.listing_batch_start) ? '填货号只执行一款，留空循环处理商品状态为空的商品' : editor.blocks.some(b => b.action === 'listing_row') ? '输入商品编码或商品编号精确试运行；留空取抖音表中首条商品状态为空的商品' : '填商品数据表里真实存在的货号，留空则不传'}" value="${escapeHtml(window.localStorage.getItem('aeTestArtno') || '')}" ${editor.running ? 'disabled' : ''} />
           ${editor.rerunFrom != null && !editor.running ? `<button type="button" class="secondary-button" data-ae-rerun title="跳过前 ${editor.rerunFrom} 步, 从上次失败的第 ${editor.rerunFrom + 1} 步开始执行">从失败处重跑</button>` : ''}
           <button type="button" class="secondary-button" data-ae-clear ${editor.running ? 'disabled' : ''}>清空画布</button>
           <button type="button" class="secondary-button" data-ae-run ${editor.running ? 'disabled' : ''}>${editor.running ? '执行中…' : '执行流程'}</button>
@@ -3198,7 +3226,7 @@ async function runAeFlow(fromFailure = false) {
   if (needsSheet && (!editor.listingSheet || editor.workspace !== '抖音')) {
     return toast('请先在抖音模板中选择上架表格', 'error');
   }
-  const needsShops = editor.blocks.some(b => ['web_jst_shops', 'web_jst_brands'].includes(b.action));
+  const needsShops = editor.blocks.some(b => ['web_jst_shops', 'web_jst_brands','jst_freight'].includes(b.action));
   if (needsShops && (editor.workspace !== '抖音' || !editor.shops.length || editor.shops.length > 20)) {
     return toast('请在抖音模板的「要上架的店铺」中勾选 1 至 20 家店铺', 'error');
   }

@@ -326,6 +326,8 @@ if (!gotLock) {
     ipcMain.handle('action-editor:load-template', (_, input) => actionEditor.loadTemplate(input));
     ipcMain.handle('action-editor:save-template', (_, input) => actionEditor.saveTemplate(input));
     ipcMain.handle('action-editor:list-shops', () => actionEditor.listShops());
+    ipcMain.handle('action-editor:load-preferences', () => actionEditor.loadPreferences());
+    ipcMain.handle('action-editor:save-preferences', (_, input) => actionEditor.savePreferences(input));
     ipcMain.handle('action-editor:create-shop', (_event, input) => actionEditor.createShop(input || {}));
     ipcMain.handle('action-editor:delete-shop', (_event, input) => actionEditor.deleteShop(input || {}));
     ipcMain.handle('action-editor:save-flow', (_event, input) => actionEditor.saveFlow(input?.name, input?.flow || {}));

@@ -631,6 +631,57 @@ JST_ATTRIBUTE_ACTIONS = {
     'jst_lining': '里料材质成分含量', 'jst_other': '其他属性',
 }
 
+# 表头、发布页区域、是否替换旧图。只允许在主图、详情内删除预览。
+JST_IMAGE_ACTIONS = {
+    'jst_wash': ('水洗标', '水洗标/吊牌图', False),
+    'jst_main': ('主图路径', '主图', True),
+    'jst_portrait': ('主图3:4', '3:4主图', False),
+    'jst_white': ('白底图', '白底图', False),
+    'jst_detail': ('商品详情', '商品详情', True),
+}
+
+
+JST_SERVICE_ACTIONS = ('jst_freight', 'jst_draft', 'jst_chart', 'jst_cups', 'jst_publish_draft')
+JST_SKU_ACTIONS = ('jst_sku_clear', 'jst_sku_rows', 'jst_sku_colors', 'jst_sku_sizes', 'jst_sku_pictures', 'jst_sku_details', *JST_SERVICE_ACTIONS)
+
+
+def listing_images(column, source):
+    from pathlib import Path
+    from PIL import Image
+    path = Path(source.strip().strip('"'))
+    if not path.is_absolute() or not path.exists():
+        raise RuntimeError(f'「{column}」图片路径不存在：{path}')
+    files = [f for f in (path.iterdir() if path.is_dir() else [path])
+             if f.is_file() and f.suffix.lower() in ('.jpg', '.jpeg', '.png')]
+    files.sort(key=lambda f: ([int(s) if i % 2 else s for i, s in enumerate(re.split(r'(\d+)', f.name.casefold()))], f.name))
+    if not files:
+        raise RuntimeError(f'「{column}」未找到 JPG、JPEG 或 PNG 图片：{path}')
+    if (column == '主图路径' and not 3 <= len(files) <= 50) or (column == '主图3:4' and not 3 <= len(files) <= 5) or (column == '白底图' and len(files) != 1):
+        raise RuntimeError(f'「{column}」图片数量不符合要求：{len(files)} 张，请检查目录')
+    manifest = []
+    for file in files:
+        stat = file.stat()
+        try:
+            with Image.open(file) as image:
+                w, h = image.size
+                if image.format not in ('JPEG', 'PNG') or stat.st_size > 5 * 1024 * 1024:
+                    raise ValueError('格式不符或超过5MB')
+                if column in ('主图路径', '白底图') and min(w, h) < 600:
+                    raise ValueError('宽高至少600像素')
+                if column == '白底图' and w != h:
+                    raise ValueError('白底图应为正方形')
+                if column == 'SKU图片路径' and (w != h or w < 600):
+                    raise ValueError('颜色图应为至少600×600的正方形')
+                if column == '主图3:4' and (w < 375 or h < 500 or w * 4 != h * 3):
+                    raise ValueError('需要3:4且至少375×500像素')
+                if column == '商品详情' and (w > 5000 or h > 20000):
+                    raise ValueError('超过5000×20000像素')
+                image.load()
+        except Exception as exc:
+            raise RuntimeError(f'「{column}」无法上传 {file.name}：{exc}') from exc
+        manifest.append([str(file), stat.st_size, str(stat.st_mtime_ns)])
+    return {'source': str(path), 'files': manifest}
+
 
 def listing_attributes(header, cells, code):
     # 同名款式只读第一列，即使为空也不能用后面的「基础款」替代。
@@ -657,7 +708,85 @@ def listing_attributes(header, cells, code):
     return result
 
 
-def read_listing_row(path, trial='', *, with_attributes=False):
+def listing_skus(book, code, source):
+    from pathlib import Path
+    if '商家编码' not in book.sheetnames:
+        raise RuntimeError('缺少「商家编码」子表')
+    rows = book['商家编码'].iter_rows()
+    header = [str(c.value or '').strip() for c in next(rows, ())]
+    key = '商品编码' if '商品编码' in header else '商品编号'
+    fields = ('颜色', '尺码', '商家编码', '价格')
+    for name in (key, *fields):
+        if header.count(name) != 1:
+            raise RuntimeError('商家编码子表缺少或重复列：' + name)
+    index = header.index(key)
+    records, pairs = [], set()
+    for n, cells in enumerate(rows, 2):
+        if str(cells[index].value).strip() != code:
+            continue
+        record = {}
+        for name in fields:
+            cell = cells[header.index(name)]
+            if cell.data_type == 'e' or cell.value is None or not str(cell.value).strip():
+                raise RuntimeError(f'商家编码子表第{n}行「{name}」为空或错误')
+            record[name] = str(cell.value).strip()
+        pair = (record['颜色'], record['尺码'])
+        if pair in pairs:
+            raise RuntimeError(f'商家编码子表第{n}行颜色尺码重复：{pair}')
+        pairs.add(pair)
+        records.append(record)
+    if not records:
+        raise RuntimeError('商家编码子表未找到商品：' + code)
+    colors = list(dict.fromkeys(r['颜色'] for r in records))
+    sizes = list(dict.fromkeys(r['尺码'] for r in records))
+    folder = Path(source.strip('"'))
+    if not folder.is_absolute() or not folder.is_dir():
+        raise RuntimeError('SKU图片路径不是有效目录：' + source)
+    candidates = [f for f in folder.iterdir() if f.is_file() and f.suffix.lower() in ('.jpg','.jpeg','.png')]
+    pictures = {}
+    for color in colors:
+        matches = [f for f in candidates if f.stem == color]
+        if len(matches) != 1:
+            raise RuntimeError(f'「{color}」同名SKU图片应有1张，实际{len(matches)}张')
+        pictures[color] = listing_images('SKU图片路径', str(matches[0]))
+    return dict(records=records, colors=colors, sizes=sizes, pictures=pictures)
+
+
+def listing_cups(book, code, sizes, mappings):
+    title = '尺码罩杯对照表'
+    if title not in book.sheetnames:
+        raise RuntimeError('上架表格缺少「尺码罩杯对照表」')
+    rows = book[title].iter_rows()
+    header = [str(c.value).strip() for c in next(rows, ())]
+    keys = ('商品编号', '尺码', '罩杯')
+    if any(header.count(k) != 1 for k in keys):
+        raise RuntimeError('尺码罩杯对照表需有唯一的商品编号、尺码、罩杯列')
+    indices = [header.index(k) for k in keys]
+    found = {}
+    for cells in rows:
+        item, size, cup = (str(cells[i].value or '').strip() for i in indices)
+        if item != code or size not in sizes:
+            continue
+        if size in found or not cup or cells[indices[2]].data_type == 'e':
+            raise RuntimeError(f'{title}：{code} / {size} 罩杯重复、为空或错误')
+        found[size] = cup
+    targets = {m['source']: m['targets'] for m in mappings}
+    result = []
+    for size in sizes:
+        if size not in found:
+            raise RuntimeError(f'{title}缺少 {code} / {size}')
+        source = found[size]
+        if not targets.get(source):
+            raise RuntimeError(f'{code} / {size}：请在设置的尺码映射中补充 {source}')
+        result.append(dict(size=size, source=source, targets=targets[source]))
+    return result
+
+
+class NoPendingListing(RuntimeError):
+    pass
+
+
+def read_listing_row(path, trial='', *, with_attributes=False, image_columns=(), with_skus=False, cup_mappings=None):
     """只读选行，试运行不回退到其他编码；普通运行只取首条空状态。"""
     from openpyxl import load_workbook
 
@@ -680,7 +809,8 @@ def read_listing_row(path, trial='', *, with_attributes=False):
             raise RuntimeError('抖音表未找到商品标题和商品状态表头')
         code_header = '商品编码' if '商品编码' in header else '商品编号'
         columns = {}
-        for key in (code_header, '商品状态', '商品标题', '导购短标题'):
+        sku_columns = ('SKU图片路径',) if with_skus else ()
+        for key in (code_header, '商品状态', '商品标题', '导购短标题', *image_columns, *sku_columns):
             if header.count(key) != 1:
                 raise RuntimeError('抖音表缺少或重复列：' + ('商品编码（或商品编号）' if key == code_header else key))
             columns[key] = header.index(key)
@@ -700,10 +830,18 @@ def read_listing_row(path, trial='', *, with_attributes=False):
                      '导购短标题': text(cells[columns['导购短标题']].value)}
             if with_attributes:
                 match['attributes'] = listing_attributes(header, cells, code)
+            if image_columns:
+                match['images'] = {key: listing_images(key, text(cells[columns[key]].value)) for key in image_columns}
+            if with_skus:
+                match['sku'] = listing_skus(book, code, text(cells[columns['SKU图片路径']].value))
+                if cup_mappings is not None:
+                    match['sku']['cups'] = listing_cups(book, code, match['sku']['sizes'], cup_mappings)
             if not trial:
                 break
         if match is None:
-            raise RuntimeError('抖音表未找到商品编码：' + trial if trial else '抖音表没有商品状态为空的待上架商品')
+            if trial:
+                raise RuntimeError('抖音表未找到商品编码：' + trial)
+            raise NoPendingListing('抖音表没有商品状态为空的待上架商品')
         return match
     finally:
         book.close()
@@ -713,7 +851,21 @@ def prepare_listing(flow, start):
     trial = str((flow.get('variables') or {}).get('货号') or '').strip()
     path = flow.get('listingSheet')
     needs_attributes = any(b.get('action') in JST_ATTRIBUTE_ACTIONS for b in flow.get('blocks', []))
-    row = read_listing_row(path, trial, with_attributes=needs_attributes)
+    image_columns = list(dict.fromkeys(JST_IMAGE_ACTIONS[b['action']][0] for b in flow.get('blocks', [])
+                                       if b.get('action') in JST_IMAGE_ACTIONS))
+    needs_skus = any(b.get('action') in JST_SKU_ACTIONS for b in flow.get('blocks', []))
+    actions = {b.get('action') for b in flow.get('blocks', [])}
+    row = read_listing_row(path, trial, with_attributes=needs_attributes, image_columns=image_columns, with_skus=needs_skus,
+                           cup_mappings=(flow.get('cupMappings') or []) if 'jst_cups' in actions else None)
+    if 'jst_freight' in actions:
+        freight = flow.get('freight') or []
+        if not freight or [f['name'] for f in freight] != flow.get('douyinShops'):
+            raise RuntimeError('请检查运费模板与画布勾选店铺')
+        row['sku']['freight'] = freight
+    if any(b.get('action') == 'jst_sku_details' for b in flow.get('blocks', [])):
+        for record in row['sku']['records']:
+            if not re.fullmatch(r'[0-9]+(?:\.[0-9]{1,2})?', record['价格']) or not re.search('[1-9]', record['价格']):
+                raise RuntimeError('价格无效，请检查商家编码：' + record['商家编码'])
     lock = dict(row, path=path, trial=trial, shops=flow.get('douyinShops') or [])
     if start and flow.get('listingLock') != lock:
         raise RuntimeError('上架表、试运行货号、店铺或锁定商品已改变，不可续跑，请核对后重新执行')
@@ -1603,6 +1755,296 @@ def run_jst_attribute(p):
     return '；'.join(notes + ['已核对 %d 项：%s' % (len(done), '、'.join(done))])
 
 
+def workbook_snapshot(path):
+    # WPS 退出后可能留下 ~$ 文件。只检查工作簿本身，允许短暂的后台扫描结束。
+    if os.name != 'nt':
+        return path.read_bytes()
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    for attempt in range(6):
+        # GENERIC_READ | GENERIC_WRITE, 不共享，OPEN_EXISTING；不创建或截断文件。
+        handle = create(str(path), 0xC0000000, 0, None, 3, 0, None)
+        if handle != wintypes.HANDLE(-1).value:
+            break
+        error = ctypes.get_last_error()
+        if error not in (32, 33):
+            raise ctypes.WinError(error)
+        if attempt == 5:
+            raise RuntimeError('上架表格正在被其他程序占用，请关闭后重试')
+        time.sleep(0.3)
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_BINARY | os.O_RDONLY)
+    except OSError:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+        raise
+    with os.fdopen(fd, 'rb') as stream:
+        return stream.read()
+
+
+def status_target(path, listing, shops):
+    from openpyxl import load_workbook
+    from openpyxl.utils import get_column_letter
+    from pathlib import Path
+    from io import BytesIO
+    path = Path(path)
+    if not shops or not all(shops):
+        raise RuntimeError('商品状态回写缺少店铺名称')
+    raw = workbook_snapshot(path)
+    book = load_workbook(BytesIO(raw), read_only=True, data_only=False, keep_links=False)
+    try:
+        sheet = book['抖音']
+        rows = sheet.iter_rows(max_row=listing['row'])
+        for cells in rows:
+            header = [str(c.value).strip() for c in cells]
+            if '商品状态' in header:
+                break
+        else:
+            raise RuntimeError('未找到商品状态列')
+        code = '商品编码' if '商品编码' in header else '商品编号'
+        if header.count(code) != 1 or header.count('商品状态') != 1:
+            raise RuntimeError('商品编号或商品状态列不唯一')
+        row = sheet[listing['row']]
+        col = header.index('商品状态')
+        if str(row[header.index(code)].value).strip() != listing['code']:
+            raise RuntimeError('锁定行的商品编号已变化')
+        if str(row[col].value or '').strip() or row[col].data_type == 'f':
+            raise RuntimeError('商品状态已填写，停止重复发布')
+        return dict(path=path, raw=raw, part=sheet._worksheet_path, row=listing['row'],
+                    address=get_column_letter(col+1)+str(listing['row']), shops=shops)
+    finally:
+        book.close()
+
+
+def write_status(target, value):
+    # 仅替换目标工作表的一个单元格，保留其余工作表、公式缓存和宏。
+    from io import BytesIO
+    from zipfile import ZipFile
+    from tempfile import NamedTemporaryFile
+    from lxml import etree as xml
+    from openpyxl import load_workbook
+    from openpyxl.utils import column_index_from_string
+    path, address = target['path'], target['address']
+    ns = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+    def column(ref):
+        return column_index_from_string(re.match('[A-Z]+', ref).group())
+    with NamedTemporaryFile(dir=path.parent, suffix=path.suffix, delete=False) as tmp:
+        name = tmp.name
+    try:
+        with ZipFile(BytesIO(target['raw'])) as src, ZipFile(name, 'w') as dst:
+            for info in src.infolist():
+                data = src.read(info)
+                if info.filename == target['part']:
+                    tree = xml.fromstring(data, xml.XMLParser(resolve_entities=False, no_network=True))
+                    row = tree.find(f"{ns}sheetData/{ns}row[@r='{target['row']}']")
+                    cell = row.find(f"{ns}c[@r='{address}']")
+                    if cell is None:
+                        cell = xml.Element(ns+'c', r=address)
+                        pos = sum(column(c.get('r')) < column(address) for c in row.findall(ns+'c'))
+                        row.insert(pos, cell)
+                    for child in list(cell):
+                        cell.remove(child)
+                    cell.set('t', 'inlineStr')
+                    xml.SubElement(xml.SubElement(cell, ns+'is'), ns+'t').text = value
+                    data = xml.tostring(tree, encoding='UTF-8', xml_declaration=True)
+                dst.writestr(info, data)
+        book = load_workbook(name, read_only=True)
+        try:
+            if book['抖音'][address].value != value:
+                raise RuntimeError('商品状态回读失败')
+        finally:
+            book.close()
+        if workbook_snapshot(path) != target['raw']:
+            raise RuntimeError('表格已变化或正在编辑')
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def record_receipt(target, receipt, finish=None, batch=False):
+    total, success = receipt.get('total'), receipt.get('success')
+    if receipt.get('timedOut'):
+        summary, ok = '等待上架完成超时', False
+    elif type(total) is int and total > 0 and type(success) is int and success >= 0:
+        summary, ok = f'总数 {total}，成功 {success}', total == success
+    else:
+        raise RuntimeError('无法识别发布回执，未写入商品状态')
+    status = '已上架' if ok else '上架超时'
+    value = f"{status} {time.strftime('%Y-%m-%d %H:%M:%S')} {'、'.join(target['shops'])}"
+    try:
+        write_status(target, value)
+    except Exception as exc:
+        raise RuntimeError(f"{summary}，抖音表 {target['address']} 回写失败：{exc}。请手动补记「{value}」，不要重复发布") from exc
+    message = f"{summary}，抖音表 {target['address']} 已写入：{value}"
+    if finish and not receipt.get('timedOut'):
+        try:
+            message += '；' + finish()
+        except Exception as exc:
+            raise RuntimeError(f'{message}；收尾未完成：{exc}，请手动核对，不要重复发布') from exc
+    if not ok and not (batch and finish and not receipt.get('timedOut')):
+        raise RuntimeError(message+'，请核对店铺，不要重复发布')
+    return message
+
+
+def run_jst_sku(p):
+    action, sku = p['_sku_action'], p['_sku']
+    colors, sizes = sku['colors'], sku['sizes']
+    if action == 'jst_sku_rows':
+        return f"已锁定 {len(sku['records'])} 条商家编码与价格，{len(colors)} 色、{len(sizes)} 码"
+    page = _web_page(p)
+    if action in JST_SERVICE_ACTIONS:
+        timeout = _web_timeout(p, 120)
+        publishing = action == 'jst_publish_draft'
+        if publishing:
+            target = status_target(p['_sheet'], p['_listing'], p['_shops'])
+        payload = {k: sku.get(k, []) for k in ('freight', 'cups', 'sizes')}
+        with open(os.path.join(os.path.dirname(__file__), 'jst-service.js'), encoding='utf-8') as src:
+            script = src.read()
+        result = page.run_js(script, p['_number'], action, json.dumps(payload, ensure_ascii=False),
+                             timeout, timeout=(3 if publishing else 1)*timeout + 5)
+        if publishing and isinstance(result, dict) and isinstance(result.get('receipt'), dict):
+            receipt = result['receipt']
+
+            def finish():
+                answer = page.run_js(script, p['_number'], 'finish_receipt', json.dumps(receipt), 5, timeout=10)
+                if not isinstance(answer, dict) or not answer.get('output'):
+                    raise RuntimeError(answer.get('error', '回执未确认') if isinstance(answer, dict) else '没有返回确认结果')
+                return answer['output']
+
+            return record_receipt(target, receipt, finish, p.get('_batch', False))
+        if not isinstance(result, dict) or not result.get('output'):
+            raise RuntimeError(result.get('error', '服务设置未确认') if isinstance(result, dict) else '服务设置未返回结果')
+        return result['output']
+    if action == 'jst_sku_details':
+        timeout = _web_timeout(p, 120)
+        with open(os.path.join(os.path.dirname(__file__), 'jst-details.js'), encoding='utf-8') as src:
+            result = page.run_js(src.read(), p['_number'], json.dumps(sku['records'], ensure_ascii=False),
+                                 timeout, timeout=timeout + 5)
+        if not isinstance(result, dict) or result.get('count') != len(sku['records']):
+            raise RuntimeError(result.get('error', '规格明细核对失败') if isinstance(result, dict) else '规格明细未返回结果')
+        return f"已核对 {result['count']} 行规格明细：单价、商家编码、库存 0"
+    with open(os.path.join(os.path.dirname(__file__), 'jst-sku.js'), encoding='utf-8') as src:
+        script = src.read()
+    color, size = '颜色分类', '尺码大小'
+
+    def probe(group, phase='state', index=0, value=''):
+        result = page.run_js(script, p['_number'], phase, group, index, value)
+        if isinstance(result, dict) and result.get('error'):
+            raise RuntimeError(result['error'])
+        return result
+
+    def wait(group, check=lambda state: True, reason='等待规格稳定'):
+        deadline = time.monotonic() + _web_timeout(p, 30)
+        previous = None
+        while time.monotonic() < deadline:
+            state = probe(group)
+            if not state['busy'] and check(state):
+                if previous == state:
+                    return state
+                previous = state
+            else:
+                previous = None
+            time.sleep(0.3)
+        raise RuntimeError(group + '：' + reason + '超时，请核对页面')
+
+    if action == 'jst_sku_clear':
+        current = wait(color)
+        if len(current['values']) > len(colors) or len(wait(size)['values']) > len(sizes):
+            raise RuntimeError('页面规格行多于表格，请先核对多余行，未清图')
+        if 'unknown' in current['images']:
+            raise RuntimeError('无法确认颜色图片位置，未清图')
+        removed = 0
+        for i, old in enumerate(current['values']):
+            if current['images'][i] != 'empty':
+                probe(color, 'delete', i, old)
+                wait(color, lambda s: s['values'] == current['values'] and s['images'][i] == 'empty', '删除颜色图')
+                removed += 1
+        return f'已清除 {removed} 张颜色旧图'
+
+    if action in ('jst_sku_colors', 'jst_sku_sizes'):
+        group, wanted = (color, colors) if action == 'jst_sku_colors' else (size, sizes)
+        state = wait(group)
+        if len(state['values']) > len(wanted) or (group == color and any(x != 'empty' for x in state['images'])):
+            raise RuntimeError(group + '有多余行或未清旧图，已停止')
+        for i, value in enumerate(wanted):
+            if i == len(state['values']):
+                probe(group, 'add', i)
+                state = wait(group, lambda s: len(s['values']) == i + 1, '添加规格值')
+            if state['values'][i] != value:
+                probe(group, 'fill', i, value)
+                state = wait(group, lambda s: s['values'][:i+1] == wanted[:i+1], '核对'+value)
+        if state['values'] != wanted:
+            raise RuntimeError(group + '回读不符')
+        return group + '：' + '、'.join(wanted)
+
+    if wait(size)['values'] != sizes or wait(color)['values'] != colors:
+        raise RuntimeError('规格与锁定行不符，未上传')
+    for i, value in enumerate(colors):
+        image = sku['pictures'][value]
+        if listing_images('SKU图片路径', image['source']) != image:
+            raise RuntimeError(value + '图片已改变')
+        element = probe(color, 'upload', i, value)
+        element.input(image['source'])
+        wait(color, lambda s: s['values'] == colors and s['images'][:i+1] == ['ready']*(i+1), '核对图片'+value)
+    return '已按颜色核对图片：' + '、'.join(colors)
+
+
+def run_jst_image(p):
+    column, label, replace = JST_IMAGE_ACTIONS[p['_image_action']]
+    manifest = p['_images'][column]
+    files = manifest['files']
+    page = _web_page(p)
+    with open(os.path.join(os.path.dirname(__file__), 'jst-images.js'), encoding='utf-8') as src:
+        script = src.read()
+    deadline = time.monotonic() + _web_timeout(p, 120)
+
+    def probe(phase='state', count=-1):
+        result = page.run_js(script, label, p['_number'], phase, count)
+        if isinstance(result, dict) and result.get('error'):
+            raise RuntimeError(label + '：' + result['error'])
+        return result
+
+    def wait_count(expected=None, uploaded=False):
+        stable = None
+        while time.monotonic() < deadline:
+            state = probe()
+            count = state['count']
+            if not state['busy'] and (expected is None or count == expected) and (not uploaded or state['ready']):
+                if stable and stable[0] == count and time.monotonic() - stable[1] >= 0.5:
+                    return count
+                if not stable or stable[0] != count:
+                    stable = (count, time.monotonic())
+            else:
+                stable = None
+            time.sleep(0.2)
+        raise RuntimeError(f'{label}：等待图片超时，预期 {expected if expected is not None else "稳定"}，请核对页面，未自动重传')
+
+    count = wait_count()
+    if not replace and count:
+        raise RuntimeError(label + '已有图片，为避免重复上传或误删，请先核对并清空该区域')
+    if listing_images(column, manifest['source']) != manifest:
+        raise RuntimeError(label + '图片已改变，未清理旧图')
+    if replace:
+        for before in range(count, 0, -1):
+            probe('delete', before)
+            wait_count(before - 1)
+    # 直接向当前区域的本地上传控件传入有序文件；浏览器自动触发 change，不重复发送。
+    element = probe('input', 0)
+    if not element or not hasattr(element, 'input'):
+        raise RuntimeError(label + '未找到本地文件框')
+    if len(files) > 1 and not element.run_js('return this.multiple'):
+        raise RuntimeError(label + '不支持批量上传，已停止')
+    element.input(tuple(entry[0] for entry in files))
+    wait_count(len(files), uploaded=True)
+    return f'{label}：已清理 {count} 张旧图，已核对 {len(files)} 张新图'
+
+
 def run_web_hover(p):
     page = _web_page(p)
     return _web_ele_retry(page, p, _op_hover, "web_hover", _JS_HOVER)
@@ -2253,6 +2695,8 @@ RUNNERS = {
     "web_jst_confirm": run_web_jst_confirm,
     "web_jst_brands": run_web_jst_brands,
     **dict.fromkeys(JST_ATTRIBUTE_ACTIONS, run_jst_attribute),
+    **dict.fromkeys(JST_IMAGE_ACTIONS, run_jst_image),
+    **dict.fromkeys(JST_SKU_ACTIONS, run_jst_sku),
     "web_hover": run_web_hover,
     "web_input": run_web_input,
     "web_upload": run_web_upload,
@@ -2382,12 +2826,26 @@ def main():
 
     try:
         match, else_map = build_matches(blocks)
+        entries = [i for i,b in enumerate(blocks) if (b.get('params') or {}).get('listing_batch_start') is True]
+        batch = bool(entries) and not str((flow.get('variables') or {}).get('货号') or '').strip()
+        if batch:
+            entry = entries[0]
+            actions = [b['action'] for b in blocks]
+            if (len(entries)!=1 or actions[entry]!='web_click' or actions[-1]!='jst_publish_draft'
+                    or actions.count('jst_publish_draft')!=1 or actions.count('listing_row')!=1
+                    or actions.index('listing_row')<=entry or len(blocks)!=len(flow['blocks'])
+                    or any(i<entry<=end for i,end in match.items())):
+                raise RuntimeError('请核对批量循环入口、锁定上架行和末尾发布动作')
         # 先锁定再打开网页，表格无有效记录时不能触发快速铺货。
         listing = None
         if any(b['action'] == 'listing_row' for b in blocks):
-            listing = prepare_listing(flow, start_index)
-        elif any(b['action'] in JST_ATTRIBUTE_ACTIONS for b in blocks):
-            raise RuntimeError('类目属性需要「抖音 · 锁定上架行」动作')
+            try:
+                listing = prepare_listing(flow, start_index)
+            except NoPendingListing:
+                if not batch or start_index:
+                    raise
+        elif any(b['action'] in JST_ATTRIBUTE_ACTIONS or b['action'] in JST_IMAGE_ACTIONS or b['action'] in JST_SKU_ACTIONS for b in blocks):
+            raise RuntimeError('类目属性、图片和规格需要「抖音 · 锁定上架行」动作')
     except Exception as error:
         emit({"type": "error", "message": str(error)})
         append_history(history_path, {
@@ -2412,6 +2870,14 @@ def main():
         if action in JST_ATTRIBUTE_ACTIONS:
             params['_attributes'] = listing['attributes']
             params['_attribute'] = JST_ATTRIBUTE_ACTIONS[action]
+        if action in JST_SKU_ACTIONS:
+            params.update(_sku_action=action, _sku=listing['sku'],
+                          _number=listing.get('attributes', {}).get('货号', listing['code']), __retries__=0)
+            if action == 'jst_publish_draft':
+                params.update(_sheet=flow['listingSheet'], _listing=listing, _shops=flow.get('douyinShops'), _batch=batch)
+        if action in JST_IMAGE_ACTIONS:
+            params.update(_image_action=action, _images=listing['images'],
+                          _number=listing.get('attributes', {}).get('货号', listing['code']), __retries__=0)
         scope = (params.get('handle') or 'default', params.get('frame_css') or '')
         if action == 'web_jst_confirm':
             params['_douyin_shops'] = flow.get('douyinShops') if verified_shop_scope == (index, scope) else None
@@ -2434,7 +2900,7 @@ def main():
             while True:
                 attempt += 1
                 try:
-                    if action == 'web_click' and index == start_index and start_index > 0:
+                    if action == 'web_click' and index == start_index and start_index > 0 and index not in history_blocks:
                         _resume_click_page(blocks[:start_index], params)
                     output = RUNNERS[action](params)
                     break
@@ -2567,7 +3033,26 @@ def main():
                 except Exception as error:
                     emit({"type": "log", "kind": "warn",
                           "text": "续跑准备: 重放「%s」失败: %s" % (pre.get("label") or pre["action"], error)})
-        execute(start_index, len(blocks), [])
+        if not batch:
+            execute(start_index, len(blocks), [])
+        else:
+            processed = set()
+            begin = start_index
+            while listing is not None:
+                row = listing['row']
+                if row in processed:
+                    raise RuntimeError(f'第 {row} 行仍为空，停止循环以免重复发布')
+                emit({'type':'log','kind':'info','text':f"批量第 {len(processed)+1} 款：{listing['code']}，从第 {begin+1} 步执行"})
+                execute(begin, len(blocks), [])
+                processed.add(row)
+                last = None
+                verified_shop_scope = None
+                begin = entry
+                try:
+                    listing = prepare_listing(flow, 0)
+                except NoPendingListing:
+                    break
+            emit({'type':'log','kind':'ok','text':f'批量结束：本次处理 {len(processed)} 款，已无空状态商品'})
     except LoopBreak:
         ok_all = False
         emit({"type": "error", "message": "「跳出循环」必须放在「循环开始」和「循环结束」之间使用"})
@@ -2575,6 +3060,8 @@ def main():
         ok_all = False
         if failure_index is not None:
             finished = failure_index
+        elif batch:
+            emit({'type':'error','message':f'批量处理停止：{error}'})
         else:
             for idx, block in enumerate(blocks):
                 if idx >= start_index and idx not in history_blocks:

@@ -27,6 +27,7 @@ class ActionEditorService {
     this.excelSheetsPath = excelSheetsPath;
     this.storageDir = storageDir;
     this.shopFile = path.join(storageDir, 'settings', 'shops.json');
+    this.preferencesFile = path.join(storageDir, 'settings', 'canvas.json');
     this.shopWrites = Promise.resolve();
     this.productDataPath = productDataPath || '';
     this.registryPath = registryPath || '';
@@ -98,6 +99,55 @@ class ActionEditorService {
       if (error.code === 'ENOENT') return [];
       throw error;
     }
+  }
+
+  _preferences({templates, sizes}) {
+    if (!Array.isArray(templates) || !Array.isArray(sizes)) throw Error('画布设置格式不正确');
+    const text = value => {
+      if (typeof value !== 'string' || !value.trim()) throw Error('请补全设置内容');
+      return value.trim();
+    };
+    const ids = new Set(), sources = new Set();
+    return {
+      templates: templates.map(row => {
+        const shopId = text(row.shopId);
+        if (ids.has(shopId)) throw Error('店铺设置重复');
+        ids.add(shopId);
+        return {shopId, value:text(row.value)};
+      }),
+      sizes: sizes.map(row => {
+        const source = text(row.source);
+        if (sources.has(source)) throw Error(`表格尺码重复：${source}`);
+        sources.add(source);
+        if (!Array.isArray(row.targets) || !row.targets.length || row.targets.length > 3) throw Error('每行需填写 1 至 3 个映射尺码');
+        const targets = row.targets.map(text);
+        if (new Set(targets).size !== targets.length) throw Error(`映射尺码重复：${source}`);
+        return {source, targets};
+      })
+    };
+  }
+
+  async loadPreferences() {
+    try {
+      return this._preferences(JSON.parse(await fs.readFile(this.preferencesFile,'utf8')));
+    } catch (err) {
+      if (err.code === 'ENOENT') return {templates:[], sizes:[]};
+      throw err;
+    }
+  }
+
+  async savePreferences(input) {
+    const data = this._preferences(input);
+    const ids = new Set((await this.listShops()).map(shop => shop.id));
+    if (data.templates.some(row => !ids.has(row.shopId))) throw Error('店铺清单已变化，请重新打开设置');
+    const file = this.preferencesFile;
+    await fs.mkdir(path.dirname(file), {recursive:true});
+    const tmp = `${file}.${randomUUID()}.tmp`;
+    try {
+      await fs.writeFile(tmp, JSON.stringify(data,null,2), 'utf8');
+      await fs.rename(tmp,file);
+    } finally { await fs.rm(tmp,{force:true}); }
+    return true;
   }
 
   // 串行读改写，写入完成前保留旧清单。
@@ -404,7 +454,11 @@ class ActionEditorService {
       context.listingSheet = flow.listingSheet;
       if (startIndex) context.listingLock = flow.listingLock;
     }
-    if (blocks.some(b => ['web_jst_shops', 'web_jst_brands'].includes(b.action))) {
+    const freight = blocks.some(b => b.action === 'jst_freight');
+    const cups = blocks.some(b => b.action === 'jst_cups');
+    const prefs = freight || cups ? await this.loadPreferences() : null;
+    if (cups) context.cupMappings = prefs.sizes;
+    if (freight || blocks.some(b => ['web_jst_shops', 'web_jst_brands'].includes(b.action))) {
       const selected = await this._selectedShops(flow);
       if (flow.platform !== '抖音' || !selected.length || selected.length > 20 ||
           selected.length !== flow.shops.length ||
@@ -412,6 +466,13 @@ class ActionEditorService {
         throw new Error('请重新核对抖音店铺清单并勾选 1 至 20 家有效店铺');
       }
       context.douyinShops = selected.map(s => s.name);
+      if (freight) {
+        const defaults = new Map(prefs.templates.map(t=>[t.shopId,t.value]));
+        context.freight = selected.map(({id,name})=>{
+          if (!defaults.has(id)) throw Error(`请在设置的「默认模版」中填写 ${name} 的运费模板`);
+          return {name, value:defaults.get(id)};
+        });
+      }
     }
 
     const tempDir = path.join(this.storageDir, '.temp');

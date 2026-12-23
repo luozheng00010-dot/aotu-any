@@ -7,6 +7,7 @@
   <title>AI 流程画布 · 重构版</title>
   <link rel="stylesheet" href="./styles.css" />
   <link rel="stylesheet" href="./ai-panel.css" />
+  <link rel="stylesheet" href="./preferences.css" />
 </head>
 <body>
   <main class="content standalone-shell">
@@ -14,6 +15,7 @@
       <nav id="platform-tabs" aria-label="平台与画布"></nav>
       <div class="top-actions" aria-label="Application actions">
         <button id="assist-toggle" class="primary-button" aria-controls="assist" aria-expanded="true">✦ 流程助手</button>
+        <button id="open-preferences" class="ghost-button" type="button" aria-haspopup="dialog">设置</button>
         <button id="app-refresh-button" class="ghost-button app-refresh-button" type="button" title="重新读取当前流程、流程列表和历史记录">刷新</button>
       </div>
     </header>
@@ -52,8 +54,26 @@
     </footer>
   </aside>
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
+  <dialog id="canvas-settings" aria-labelledby="settings-title">
+    <header><h2 id="settings-title">设置</h2><button data-dismiss aria-label="关闭设置" title="关闭">×</button></header>
+    <nav aria-label="设置分类">
+      <button aria-controls="shop-defaults" aria-pressed="true">默认模版</button>
+      <button aria-controls="size-mapping" aria-pressed="false">尺码映射</button>
+    </nav>
+    <section id="shop-defaults">
+      <div class="pref-row pref-head"><span>平台</span><span>店铺</span><span>默认模版</span></div>
+      <div data-shops></div>
+    </section>
+    <section id="size-mapping" hidden>
+      <div class="pref-row pref-head"><span>表格尺码</span><span>映射成尺码</span></div>
+      <div data-sizes></div>
+      <button class="secondary-button" data-add-size>＋ 添加映射</button>
+    </section>
+    <footer><span role="alert"></span><button class="secondary-button" data-dismiss>取消</button><button class="primary-button is-active" data-save-settings>保存</button></footer>
+  </dialog>
   <script src="./listing-fields.js"></script>
   <script src="./app.js"></script>
+  <script src="./preferences.js"></script>
   <script src="./ai-draft.js"></script>
   <script src="./ai-images.js"></script>
   <script src="./ai-panel.js"></script>

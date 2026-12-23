@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld('hubApi', {
     loadTemplate: input => ipcRenderer.invoke('action-editor:load-template',input),
     saveTemplate: input => ipcRenderer.invoke('action-editor:save-template',input),
     listShops: () => ipcRenderer.invoke('action-editor:list-shops'),
+    loadPreferences: () => ipcRenderer.invoke('action-editor:load-preferences'),
+    savePreferences: input => ipcRenderer.invoke('action-editor:save-preferences', input),
     createShop: input => ipcRenderer.invoke('action-editor:create-shop', input || {}),
     deleteShop: input => ipcRenderer.invoke('action-editor:delete-shop', input || {}),
     saveFlow: (input) => ipcRenderer.invoke('action-editor:save-flow', input || {}),

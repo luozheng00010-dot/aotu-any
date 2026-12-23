@@ -99,6 +99,258 @@ class ClickTest(unittest.TestCase):
         self.html('<button id="btn" onclick="location.hash=\'success\'">跳转</button>')
         self.assertIn('网址变化', self.click(verify_click='url'))
 
+    def test_jst_sku(self):
+        from PIL import Image
+        self.html('<iframe id="iframe-985" srcdoc="<body></body>"></iframe>')
+        frame = self.page.get_frame('#iframe-985')
+        frame.run_js('''document.body.innerHTML=`<div id="goodsReleaseDrawer" class="ant-drawer-open"><div id="douyin">
+          <div id="douyin_newProductFormat"><div class="ant-form-item"><span class="categoryPropertyContainer">货号</span>
+          <input class="ant-input" value="A1"></div></div></div></div>`;
+          window.logs=[];
+          for(const [g,name] of ['颜色分类','尺码大小'].entries()){
+            const group=document.createElement('div');group.className='x-sku-item-index-skuItemWrap';
+            document.querySelector('#douyin').append(group);
+            group.innerHTML=`<textarea placeholder="请输入">${name}</textarea><ul></ul><button>添加规格值</button>`;
+            function add(value){
+              const li=document.createElement('li'), i=group.querySelectorAll('li').length;
+              li.innerHTML=`<div id="douyin_goodsSku_${g}_value_${i}_name"><textarea placeholder="请输入或选择">${value}</textarea></div><textarea placeholder="备注">原备注</textarea>`;
+              group.querySelector('ul').append(li);
+              const t=li.querySelector('textarea');t.oninput=()=>logs.push(t.value);
+              if(g)return;
+              const local=()=>{li.insertAdjacentHTML('beforeend','<div class="antd-pro-components-uploader-btn-container"><input type="file" hidden></div>');
+                li.querySelector('input').onchange=e=>{logs.push(t.value+':'+e.target.files[0].name);e.target.parentElement.remove();picture()}};
+              function picture(){li.insertAdjacentHTML('beforeend','<div class="antd-pro-components-uploader-preview-container"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="><div class="antd-pro-components-uploader-preview-delete"><span aria-label="close-circle"></span></div></div>');
+                li.querySelector('span').onclick=e=>{logs.push('删除'+t.value);e.target.parentElement.parentElement.remove();local()}}
+              if(!i)picture();else local();
+            }
+            add(g?'95E':'薄荷绿');group.querySelector('button').onclick=()=>add('');
+          }''')
+        sku = dict(colors=['黑色','天空灰'],sizes=['M','XL'],pictures={},records=[])
+        for color in sku['colors']:
+            source = self.folder / (color+'.png')
+            Image.new('RGB',(600,600)).save(source)
+            sku['pictures'][color]=worker.listing_images('SKU图片路径',str(source))
+        opts = dict(_sku=sku, _number='A1', frame_css='#iframe-985', timeout='3')
+        with self.assertRaisesRegex(RuntimeError,'货号'):
+            worker.run_jst_sku(dict(opts,_sku_action='jst_sku_clear',_number='B2'))
+        for action in ('jst_sku_clear','jst_sku_rows','jst_sku_colors','jst_sku_sizes','jst_sku_pictures'):
+            worker.run_jst_sku(dict(opts,_sku_action=action))
+        self.assertEqual(frame.run_js('return window.logs'),['删除薄荷绿','黑色','天空灰','M','XL','黑色:黑色.png','天空灰:天空灰.png'])
+        self.assertEqual(frame.run_js('return [...document.querySelectorAll("textarea[placeholder=备注]")].map(e=>e.value)'),['原备注']*4)
+
+    def test_jst_service(self):
+        self.html('''<div id="goodsReleaseDrawer" class="ant-drawer-open"><div id="douyin">
+          <div id="douyin_newProductFormat"><div class="ant-form-item"><span class="categoryPropertyContainer">货号</span><input class="ant-input" value="A1"></div></div>
+          <div class="ant-form-item" id="shipping"><label title="运费模板">运费模板</label></div>
+          <div class="ant-form-item"><label title="上架设置">上架设置</label><label><input type="radio" name="mode" checked>立即上架</label><label><input id="draft" type="radio" name="mode">放入草稿箱</label></div>
+          <div class="ant-form-item"><label title="尺码表">尺码表</label><label><input id="item" type="radio">商品尺码表</label>
+          <table hidden id="chart"><tr><td>M</td><td class="ant-select"><div class="ant-select-selector"><input id="douyin_sizeSetting_detailList_0_罩杯"></div></td></tr></table></div>
+          </div></div><div hidden id="cupsMenu" class="bar-cup-input-index-drowdown">
+          <div class="bar-cup-input-index-groups"><div class="groupActive">美码标准</div><div>国际标准</div></div>
+          <div id="choices"></div><form><input placeholder="输入自定义罩杯"><button type="button">添 加</button></form></div>''')
+        self.page.run_js('''window.freightInputs=0;window.scrolledShops=[];
+        for(const [i,name] of ['乙','甲'].entries()){
+          const row=document.createElement('div');row.id=`douyin_shopShelvesFreights_${i}_data`;
+          row.innerHTML=`<span>${name}</span><div class="ant-select"><div class="ant-select-selector"><input role="combobox" aria-controls="list${i}"></div><div class="ant-select-dropdown" hidden><div id="list${i}"></div></div></div>`;
+          shipping.append(row);const popup=row.querySelector('.ant-select-dropdown'),input=row.querySelector('input');
+          input.parentElement.onmousedown=()=>{popup.hidden=false;input.setAttribute('aria-expanded','true')};
+          input.oninput=()=>window.freightInputs++;
+          const holder=document.createElement('div');holder.className='rc-virtual-list-holder';
+          holder.style.cssText='height:80px;overflow:auto';popup.append(holder);
+          holder.innerHTML='<div class="ant-select-item-option" style="height:320px">包邮-其他</div>';
+          holder.onscroll=()=>{
+            if(holder.scrollTop<180)return;
+            holder.onscroll=null;scrolledShops.push(name);
+            setTimeout(()=>['包邮','加15元'].forEach(label=>{
+            const opt=document.createElement('div');opt.className='ant-select-item-option';opt.textContent=label;holder.append(opt);
+            opt.onclick=()=>{input.setAttribute('aria-expanded','false');popup.hidden=true;input.parentElement.insertAdjacentHTML('beforeend',`<span class="ant-select-selection-item">${label}</span>`)};
+            }),350);
+          }
+        }
+        item.onchange=()=>chart.hidden=false;
+        const field=chart.querySelector('input'),groups=[...cupsMenu.firstElementChild.children];
+        field.parentElement.onmousedown=()=>{cupsMenu.hidden=!cupsMenu.hidden;field.setAttribute('aria-expanded',String(!cupsMenu.hidden))};
+        window.eventsSeen=[];
+        function add(v){const label=document.createElement('label');label.className='ant-checkbox-wrapper';label.innerHTML=`<input type="checkbox">${v}`;choices.append(label);
+          label.firstChild.onchange=()=>{eventsSeen.push('勾'+v);field.parentElement.insertAdjacentHTML('beforeend',`<span class="ant-select-selection-item">${v}</span>`)};}
+        groups.forEach((g,i)=>g.onclick=()=>{groups.forEach(e=>e.className='');g.className='groupActive';choices.replaceChildren();add(i?'75B':'75A')});groups[0].click();
+        cupsMenu.querySelector('button').onclick=()=>{const el=cupsMenu.querySelector('form input');eventsSeen.push('加'+el.value);add(el.value);el.value=''}''')
+        sku = dict(colors=[], sizes=['M'], freight=[dict(name='甲',value='包邮'),dict(name='乙',value='加15元')],
+                   cups=[dict(size='M', targets=['75A','75B','75C'])])
+        for action in ('jst_freight', 'jst_draft', 'jst_chart', 'jst_cups', 'jst_cups'):
+            worker.run_jst_sku(dict(_sku=sku, _number='A1', _sku_action=action, timeout='12'))
+        self.assertEqual(self.page.run_js('return [...shipping.querySelectorAll(".ant-select-selection-item")].map(e=>e.textContent)'), ['加15元','包邮'])
+        self.assertEqual(self.page.run_js('return [freightInputs,scrolledShops]'),[0,['甲','乙']])
+        self.assertTrue(self.page.run_js('return draft.checked && item.checked'))
+        self.assertEqual(self.page.run_js('return eventsSeen'), ['勾75A','勾75B','加75C','勾75C'])
+
+    def test_publish_draft(self):
+        from openpyxl import Workbook, load_workbook
+        p = dict(_sku=dict(colors=[],sizes=[]), _number='A1', _sku_action='jst_publish_draft', timeout='2',
+                 _listing={'row':2,'code':'A1'}, _shops=['甲店','乙店'])
+        for mode in ('live','other','zero','none','partial','timeout'):
+            p['_sheet'] = str(self.folder / (mode+'.xlsx'))
+            book=Workbook(); book.active.title='抖音'
+            book.active.append(['商品编号','商品状态']);book.active.append(['A1']);book.active.append(['A2','保留'])
+            book.save(p['_sheet']);book.close()
+            self.html('''<div id="goodsReleaseDrawer" class="ant-drawer-open"><div id="douyin">
+              <div id="douyin_newProductFormat"><div class="ant-form-item"><span class="categoryPropertyContainer">货号</span><input class="ant-input" value="A1"></div></div>
+              <div class="ant-form-item"><label title="上架设置">上架设置</label><label><input type="radio" name="saleType" value="1" checked>放入草稿箱</label></div>
+              </div><button class="ant-btn-primary">发 布</button></div>
+              <div class="ant-modal" hidden><div class="ant-modal-body">当前商品库存为0，铺货到平台后可能导致下架，请修改。</div><button>返回修改</button><button id="go">继 续</button></div>''')
+            self.page.run_js('''const mode=arguments[0],modal=document.querySelector('.ant-modal');
+              if(mode==='live')document.querySelector('[name=saleType]').checked=false;
+              if(mode==='other')modal.firstElementChild.textContent='确认立即上架？';
+              window.finishClicks=[];
+              function finish(){
+                modal.hidden=true;goodsReleaseDrawer.hidden=true;
+                if(mode!=='timeout')setTimeout(()=>{
+                  const result=document.createElement('div');result.className='ant-modal';document.body.append(result);
+                  result.innerHTML=`<div class="release-success-modal-index-result">上架完成<div class="release-success-modal-index-count">总数： 2款 成功： ${mode==='partial'?1:2}款 失败： ${mode==='partial'?1:0}款</div></div><button>确 认</button>`;
+                  result.querySelector('button').onclick=()=>{
+                    finishClicks.push('确认');result.remove();
+                    if(mode==='none')return;
+                    setTimeout(()=>{
+                      modal.innerHTML='该店铺商品在系统中已存在对应平台资料，请选择处理方式：更新已存在平台资料 新建平台资料<button>取 消</button><button>确 定</button>';
+                      modal.hidden=false;
+                      modal.onclick=e=>{finishClicks.push(e.target.textContent);modal.hidden=true};
+                    },350);
+                  };
+                },400);
+              }
+              document.querySelector('.ant-btn-primary').onclick=()=>{window.n++;if(mode==='none')finish();else modal.hidden=false};
+              go.onclick=()=>{window.n+=10;finish()}''',mode)
+            if mode in ('live','other'):
+                with self.assertRaisesRegex(RuntimeError,'草稿箱|其他提示'):
+                    worker.run_jst_sku(p)
+            elif mode in ('partial','timeout'):
+                with self.assertRaisesRegex(RuntimeError,'上架超时'):
+                    worker.run_jst_sku(p)
+            else:
+                self.assertIn('已上架',worker.run_jst_sku(p))
+            self.assertEqual(self.page.run_js('return window.n'),dict(live=0,other=1,none=1).get(mode,11))
+            expected={'zero':['确认','取 消'],'partial':['确认','取 消'],'none':['确认']}
+            self.assertEqual(self.page.run_js('return window.finishClicks'),expected.get(mode,[]))
+            book=load_workbook(p['_sheet'],read_only=True)
+            value=book.active['B2'].value
+            self.assertEqual(book.active['B3'].value,'保留');book.close()
+            if mode in ('live','other'):
+                self.assertIsNone(value)
+            else:
+                status='上架超时' if mode in ('partial','timeout') else '已上架'
+                self.assertRegex(value,status+r' \d{4}-\d\d-\d\d \d\d:\d\d:\d\d 甲店、乙店$')
+
+    def test_jst_details(self):
+        self.html('''<div id="goodsReleaseDrawer" class="ant-drawer-open"><div id="douyin">
+          <div id="douyin_newProductFormat"><div class="ant-form-item"><span class="categoryPropertyContainer">货号</span>
+          <input class="ant-input" value="A1"></div></div><div id="douyin_goodsSkuDetail" class="ant-table">
+          <table><tr><th>尺码大小</th><th>颜色分类</th><th>单价</th><th>零售价</th><th>商家编码</th><th>库存</th></tr></table>
+          <div class="ant-table-body" style="height:200px;overflow:auto"><div style="height:640px;position:relative"></div></div>
+          </div></div></div>''')
+        records = [{'颜色':c,'尺码':s,'价格':'129' if c=='天空灰' else '69.50','商家编码':f'00{i}'}
+                   for i,(c,s) in enumerate((c,s) for c in ['黑色','粉底液','香槟色','天空灰'] for s in ['M','L','XL','XXL'])]
+        self.page.run_js('''const body=document.querySelector('.ant-table-body');
+          window.data=JSON.parse(arguments[0]).reverse().map(r=>[r.尺码,r.颜色,'119.9','零售价','旧编码','']);
+          window.render=()=>{
+            const start=Math.floor(body.scrollTop/40);body.firstChild.innerHTML='';
+            for(let i=start;i<Math.min(start+(window.batchSize||6),data.length);i++){
+              const row=document.createElement('div');row.className='virtual-table-index-trWrap';
+              row.style.cssText=`position:absolute;top:${i*40}px;display:flex`;
+              const prefix=`douyin_goodsSkuDetail_${i}_`;
+              for(const [col,key] of ['','','price','','itemNo','quantity'].entries()){
+                const cell=document.createElement('div');row.append(cell);
+                if(!key){cell.textContent=data[i][col];continue}
+                if(key==='itemNo')cell.innerHTML=`<input hidden id="${prefix}realItemNo" oninput="window.n++">`;
+                const el=document.createElement('input');cell.append(el);el.id=prefix+key;el.value=data[i][col];
+                el.oninput=()=>{data[i][col]=el.value;window.afterWrite?.(i)};
+              }body.firstChild.append(row);
+            }};body.onscroll=render;render()''',json.dumps(records))
+        sku = dict(colors=[],sizes=[],records=records)
+        p = dict(_sku=sku,_sku_action='jst_sku_details',_number='A1',timeout='20')
+        self.page.run_js('window.lastRow=data.pop();render()')
+        with self.assertRaisesRegex(RuntimeError,'页面缺少规格'):
+            worker.run_jst_sku(p)
+        self.page.run_js('data.push(data[0]);render()')
+        with self.assertRaisesRegex(RuntimeError,'页面规格重复'):
+            worker.run_jst_sku(p)
+        self.assertTrue(self.page.run_js("return data.every(r=>r[2]==='119.9' && r[4]==='旧编码' && !r[5])"))
+        # 第35步刚结束时无表，随后新旧表短暂共存，最后的表分阶段启用。
+        self.page.run_js('''data[15]=window.lastRow;render();
+          const table=document.querySelector('#douyin_goodsSkuDetail'), old=table.cloneNode(true);
+          const drawer=document.createElement('div'), root=document.querySelector('#douyin');
+          drawer.className='ant-drawer-body';drawer.style.cssText='height:350px;overflow:auto';
+          root.before(drawer);drawer.append(root);
+          table.insertAdjacentHTML('beforebegin','<div style="height:1200px"></div><label>规格明细</label>');
+          table.hidden=true;
+          drawer.onscroll=()=>{
+            if(drawer.scrollTop<850)return;
+            drawer.onscroll=null;
+            setTimeout(()=>{table.hidden=false;table.after(old)},300);
+            setTimeout(()=>{old.remove();table.querySelector('input[id$=_price]').disabled=true},650);
+            setTimeout(()=>{table.querySelector('input[id$=_price]').disabled=false},950);
+          };
+          window.writePositions=new Set();
+          table.oninput=()=>writePositions.add(table.querySelector('.ant-table-body').scrollTop)''')
+        self.assertIn('16 行',worker.run_jst_sku(p))
+        self.assertTrue(self.page.run_js('return writePositions.size>1 && document.querySelector(".ant-drawer-body").scrollTop>850'))
+        self.assertEqual(self.page.run_js('return window.data'),[[r['尺码'],r['颜色'],r['价格'],'零售价',r['商家编码'],'0'] for r in reversed(records)])
+        self.assertEqual(self.page.run_js('return window.n'),0)
+        # 模拟填写第14行时自动滚到底，末两行在滚动事件后延迟挂载。
+        self.page.run_js('''const body=document.querySelector('.ant-table-body');
+          body.style.height='520px'; body.scrollTop=0;
+          data.reverse().forEach(r=>r[5]='');
+          let timer;
+          window.batchSize=14;
+          window.afterWrite=i=>{window.n++;if(i===13)body.scrollTop=120};
+          body.onscroll=()=>{clearTimeout(timer);timer=setTimeout(render,body.scrollTop?550:20)};
+          render()''')
+        self.assertIn('16 行',worker.run_jst_sku(p))
+        self.assertTrue(self.page.run_js("return data.every(r=>r[5]==='0') && window.n===16"))
+
+    def test_jst_listing_images(self):
+        from PIL import Image
+        self.html('<iframe id="iframe-985" srcdoc="<body></body>"></iframe>')
+        frame = self.page.get_frame('#iframe-985')
+        frame.run_js('''document.body.innerHTML=`<div id="goodsReleaseDrawer" class="ant-drawer-open"><div id="douyin">
+          <div id="douyin_newProductFormat"><div class="ant-form-item"><span class="categoryPropertyContainer">货号</span>
+          <input class="ant-input" value="A1"></div></div></div></div>`;
+          window.logs=[];window.deleted=[];
+          for(const [key,label] of [['newProductFormat_34_pics','水洗标/吊牌图'],['mainSpareImage','主图'],
+            ['mainImageThreeFour','3:4主图'],['whiteGroundImage','白底图'],['description','商品详情']]) {
+            const id='douyin_'+key;
+            document.getElementById('douyin').insertAdjacentHTML('beforeend',`<label for="${id}">${label}</label>
+              <div id="${id}" style="min-height:20px"><div class="antd-pro-components-uploader-btn-container">
+              <input hidden type="file" multiple></div></div>`);
+            const area=document.getElementById(id);
+            function preview(){
+              const box=document.createElement('div');box.className='antd-pro-components-uploader-preview-container';
+              box.innerHTML=`<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">
+                <div class="antd-pro-components-uploader-preview-delete"><span aria-label="close-circle"></span></div>`;
+              box.onmouseover=()=>box.querySelector('span').onclick=()=>{deleted.push(label);box.remove()};area.append(box);
+            }
+            if(label==='主图'||label==='商品详情'){preview();preview()}
+            area.querySelector('input').onchange=e=>{
+              const names=[...e.target.files].map(f=>f.name);logs.push([label,names]);setTimeout(()=>names.forEach(preview),100);
+            };
+          }''')
+        for (action, (column,label,replace)), count in zip(worker.JST_IMAGE_ACTIONS.items(), [1,5,5,1,27]):
+            folder = self.folder / action
+            folder.mkdir()
+            for i in range(count,0,-1):
+                Image.new('RGB', (375,500) if column=='主图3:4' else (600,600)).save(folder / f'{i}.jpg')
+            files = worker.listing_images(column, str(folder))
+            p = dict(_image_action=action, _images={column:files}, _number='A1', frame_css='#iframe-985', timeout='8')
+            if replace:
+                with self.assertRaisesRegex(RuntimeError,'货号'):
+                    worker.run_jst_image(dict(p,_number='B2'))
+            self.assertIn(f'已核对 {count} 张',worker.run_jst_image(p))
+            self.assertEqual(frame.run_js('return window.logs.at(-1)'),[label,[f'{i}.jpg' for i in range(1,count+1)]])
+            if column=='白底图':
+                with self.assertRaisesRegex(RuntimeError,'已有图片'):
+                    worker.run_jst_image(p)
+        self.assertEqual(frame.run_js('return window.deleted'), ['主图','主图','商品详情','商品详情'])
+        self.assertEqual(frame.run_js('return window.logs.length'),5)
+
     def test_douyin_attributes(self):
         self.html('''<div id="goodsReleaseDrawer" class="ant-drawer-open"><div id="douyin">
           <input id="title" value="旧标题"><button onclick="window.n++">发布</button>
